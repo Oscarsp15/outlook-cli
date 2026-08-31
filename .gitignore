@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Configuracion local: puede llevar la cuenta corporativa
+buzon.toml
+
+# Nunca subir correo ni adjuntos exportados
+*.jsonl
+adjuntos/

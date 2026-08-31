@@ -1,0 +1,18 @@
+# Copia este archivo como `buzon.toml` para no repetir opciones en cada llamada.
+# Lo que se pase por la linea de comandos siempre manda sobre esto.
+#
+# Se busca, en este orden:
+#   1. el archivo que indique --config
+#   2. ./buzon.toml
+#   3. %LOCALAPPDATA%\buzon\buzon.toml
+
+[buzon]
+# Cuenta por omision: el correo o el nombre que sale en `buzon cuentas`.
+cuenta = "alvaro.sotelo@contoso.com.pe"
+
+# Carpeta por omision. Vacio o ausente = la bandeja de entrada de la cuenta.
+# Admite rutas: "Bandeja de entrada/Pases"
+# carpeta = "Bandeja de entrada"
+
+# Cuantos correos devolver cuando no se pasa -n.
+limite = 25
