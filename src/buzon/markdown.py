@@ -41,6 +41,213 @@ ANCHO_CERO = dict.fromkeys(
     None,
 )
 
+# Wingdings y Symbol no son alfabetos: son dibujos con forma de letra. Cuando
+# alguien escribe una flecha en Outlook, lo que queda guardado es la letra `à`
+# con la fuente Wingdings encima. Al quitar la fuente —que es lo que hace
+# cualquier conversión a texto— la flecha se convierte en una `à` suelta:
+#
+#     Fecha Límite de conformidad ➔ Jueves 20    (lo que se ve en Outlook)
+#     Fecha Límite de conformidad à Jueves 20    (lo que sale sin traducir)
+#
+# Solo están los que de verdad se usan en un correo de trabajo. Lo que no esté
+# en la tabla se deja como venga: inventar equivalencias haría más daño.
+WINGDINGS = {
+    "J": "☺", "K": "😐", "L": "☹",
+    "l": "●", "n": "■", "o": "□", "p": "❑", "u": "◆", "v": "❖",
+    "§": "▪", "¨": "▫",
+    "à": "➔",
+    "ü": "✔", "û": "✗", "þ": "☑",
+}
+
+SYMBOL = {
+    "®": "→", "¬": "←", "­": "↑", "¯": "↓",
+    "Þ": "⇒", "Ü": "⇐",
+    "·": "•",
+}
+
+FUENTES_DE_SIMBOLOS = {"wingdings": WINGDINGS, "symbol": SYMBOL}
+
+AREA_DECORATIVA = 50_000
+"""Por debajo de estos píxeles cuadrados, una imagen se considera adorno.
+
+Medido sobre correos de verdad: los logos de firma rondan los 245x85 y 193x86
+—unos 20.000— mientras que una captura de pantalla pegada en el cuerpo anda por
+918x469, casi medio millón. Entre medias no hay casi nada, así que el corte
+separa bien el logo de la firma del contenido de verdad.
+"""
+
+
+def _traducir_simbolos(sopa: object) -> None:
+    """Devuelve su significado a los caracteres escritos en Wingdings o Symbol.
+
+    Se mira el `style` de cada elemento en busca de esas fuentes y se traduce el
+    texto que tenga debajo. Sin esto, una flecha se archiva como una `à` suelta
+    y la frase deja de querer decir lo que decía.
+    """
+    from bs4 import NavigableString
+
+    for etiqueta in sopa.find_all(style=True):  # type: ignore[attr-defined]
+        estilo = str(etiqueta.get("style", "")).lower()
+        tabla = next(
+            (t for nombre, t in FUENTES_DE_SIMBOLOS.items() if nombre in estilo), None
+        )
+        if tabla is None:
+            continue
+        for hijo in list(etiqueta.descendants):
+            if isinstance(hijo, NavigableString):
+                traducido = "".join(tabla.get(c, c) for c in str(hijo))
+                if traducido != str(hijo):
+                    hijo.replace_with(traducido)
+
+
+ENFATIZADORAS = ["b", "strong", "i", "em", "u"]
+
+
+def _sacar_espacios_de_enfasis(sopa: object) -> None:
+    """Mueve fuera de ``<b>`` el espacio que quede pegado a sus bordes.
+
+    Hay que hacerlo **aquí, sobre el HTML**, y no después sobre el Markdown, y
+    esto costó rastrearlo: `html2text` tira ese espacio él mismo —porque
+    ``**texto **`` no sería Markdown válido— y para cuando el texto llega a
+    nuestras manos ya no está. Lo que llega es:
+
+        <b>Fecha Límite de conformidad </b><b>➔ Jueves</b>
+        →  **Fecha Límite de conformidad****➔ Jueves**     (el espacio, perdido)
+
+    Sacándolo antes, `html2text` ve dos negritas separadas por un espacio de
+    verdad, y no hay ni espacio perdido ni ``****`` que juntar:
+
+        <b>Fecha Límite de conformidad</b> <b>➔ Jueves</b>
+        →  **Fecha Límite de conformidad** **➔ Jueves**
+    """
+    from bs4 import NavigableString
+
+    espacios = (" ", "\t", "\n", NBSP)
+    for etiqueta in sopa.find_all(ENFATIZADORAS):  # type: ignore[attr-defined]
+        textos = etiqueta.find_all(string=True)
+        if not textos:
+            continue
+        if str(textos[-1]).endswith(espacios):
+            textos[-1].replace_with(str(textos[-1]).rstrip("".join(espacios)))
+            etiqueta.insert_after(NavigableString(" "))
+        textos = etiqueta.find_all(string=True)  # cambió: hay que releerlos
+        if textos and str(textos[0]).startswith(espacios):
+            textos[0].replace_with(str(textos[0]).lstrip("".join(espacios)))
+            etiqueta.insert_before(NavigableString(" "))
+
+
+def _quitar_adornos(sopa: object) -> None:
+    """Saca del cuerpo las imágenes que no son contenido.
+
+    Los logos de firma, los iconos de redes sociales y los píxeles de rastreo no
+    aportan nada al archivar un correo, y en cambio ensucian: aparecen pegados
+    al nombre de quien firma y parten la línea.
+
+    Se distinguen por el tamaño que el propio correo declara (ver
+    `AREA_DECORATIVA`). Las que no declaran tamaño se dejan pasar: mejor una de
+    más que perderse una captura.
+    """
+    for imagen in sopa.find_all("img"):  # type: ignore[attr-defined]
+        try:
+            ancho = int(str(imagen.get("width", "")).strip() or 0)
+            alto = int(str(imagen.get("height", "")).strip() or 0)
+        except ValueError:
+            continue
+        if ancho and alto and ancho * alto < AREA_DECORATIVA:
+            imagen.decompose()
+
+    # Quitar la imagen puede dejar el `<b>` que la envolvía sin nada dentro, y
+    # eso sale como un `**` suelto al principio de la línea siguiente.
+    for etiqueta in sopa.find_all(ENFATIZADORAS):  # type: ignore[attr-defined]
+        if not etiqueta.get_text(strip=True) and not etiqueta.find("img"):
+            etiqueta.decompose()
+
+
+def _quitar_inventos_de_word(sopa: object) -> None:
+    """Tira las etiquetas ``<o:p>`` que mete Word y no significan nada.
+
+    Word las usa para marcar dónde acaba un párrafo suyo, y llegan a docenas por
+    correo, casi siempre con un espacio duro dentro. El conversor las trata como
+    párrafos de verdad, así que cada una añade una línea en blanco: el archivo
+    acaba con el doble de saltos que el correo original.
+    """
+    for etiqueta in sopa.find_all(re.compile(r"^o:")):  # type: ignore[attr-defined]
+        etiqueta.decompose()
+
+
+def _cuadrar_tabla(tabla: object) -> None:
+    """Deja todas las filas con el mismo número de celdas.
+
+    Markdown **no tiene celdas combinadas**. Si una fila declara menos columnas
+    que las demás —porque la de arriba lleva un ``colspan``— la tabla sale mal
+    formada y el visor **descarta las columnas de más**: en un correo de verdad,
+    eso hacía desaparecer la columna "Ahora" entera.
+
+    Se deshace el ``colspan`` en celdas vacías y se rellenan las filas cortas,
+    que es lo más parecido a lo que se ve en Outlook.
+    """
+    from bs4 import BeautifulSoup
+
+    vacia = BeautifulSoup("<td></td>", "lxml")
+
+    for fila in tabla.find_all("tr"):  # type: ignore[attr-defined]
+        for celda in fila.find_all(["td", "th"]):
+            try:
+                cuantas = int(str(celda.get("colspan", 1)))
+            except ValueError:
+                cuantas = 1
+            if cuantas > 1:
+                del celda["colspan"]
+                for _ in range(cuantas - 1):
+                    celda.insert_after(vacia.new_tag("td"))
+
+    filas = tabla.find_all("tr")  # type: ignore[attr-defined]
+    if not filas:
+        return
+    ancho = max(len(f.find_all(["td", "th"])) for f in filas)
+    for fila in filas:
+        faltan = ancho - len(fila.find_all(["td", "th"]))
+        for _ in range(faltan):
+            fila.append(vacia.new_tag("td"))
+
+
+def _es_de_maquetacion(tabla: object) -> bool:
+    """Distingue una tabla que ordena datos de una que solo coloca cosas.
+
+    Dos señales, y las dos salieron de mirar correos de verdad:
+
+    **Una sola columna** no es una tabla: es una caja con borde alrededor de un
+    párrafo.
+
+    **Sin bordes** tampoco. Una firma se maqueta con una tabla invisible —el
+    logo en una celda, el nombre y el teléfono en otra— y convertirla a tabla de
+    Markdown la deja ilegible, todo apelotonado en una fila. Las tablas de datos
+    que escribe la gente en Outlook llevan borde, porque para eso las hacen.
+    """
+    filas = tabla.find_all("tr")  # type: ignore[attr-defined]
+    anchos = {len(f.find_all(["td", "th"])) for f in filas}
+    if not anchos or max(anchos) <= 1:
+        return True
+
+    con_borde = str(tabla.get("border", "0")).strip() not in ("", "0") or any(  # type: ignore[attr-defined]
+        "solid" in str(celda.get("style", "")).lower()
+        for celda in tabla.find_all(["td", "th"])  # type: ignore[attr-defined]
+    )
+    if con_borde:
+        return False
+
+    # Sin bordes y con una imagen dentro: es una firma. Es la señal más fiable,
+    # porque una tabla de datos no lleva el logo de la empresa en una celda.
+    # Sin ella, una tabla sencilla de 2x2 sin estilos —que sí son datos— se
+    # deshacía por parecerse; lo cazó su propio test.
+    if tabla.find("img"):  # type: ignore[attr-defined]
+        return True
+
+    # Y el caso de la firma sin logo: pocas filas y muchas columnas es una fila
+    # de datos de contacto, no una tabla. Una tabla de datos trae cabecera y
+    # varias filas debajo.
+    return len(filas) <= 2 and max(anchos) >= 4
+
 
 def limpiar_html(html: str) -> str:
     """Quita del HTML lo que ensucia la conversión, antes de convertirlo.
@@ -63,12 +270,22 @@ def limpiar_html(html: str) -> str:
         return html.replace("&nbsp;", " ").replace(NBSP, " ").translate(ANCHO_CERO)
 
     sopa = BeautifulSoup(html, "lxml")
+    _quitar_inventos_de_word(sopa)
+    _traducir_simbolos(sopa)
+    _sacar_espacios_de_enfasis(sopa)
+
+    # Las tablas se clasifican ANTES de quitar los logos: la presencia de una
+    # imagen es justo lo que delata a la firma, y si se quita primero ya no hay
+    # nada que mirar.
     for tabla in sopa.find_all("table"):
-        anchos = {len(fila.find_all(["td", "th"])) for fila in tabla.find_all("tr")}
-        if not anchos or max(anchos) <= 1:
+        if _es_de_maquetacion(tabla):
             for etiqueta in tabla.find_all(["table", "tbody", "thead", "tr", "td", "th"]):
                 etiqueta.unwrap()
             tabla.unwrap()
+        else:
+            _cuadrar_tabla(tabla)
+
+    _quitar_adornos(sopa)
 
     texto = str(sopa)
     texto = texto.replace("&nbsp;", " ").replace(NBSP, " ")
@@ -218,7 +435,26 @@ def arreglar_enfasis(texto: str) -> str:
         )
     # Y se tiran las negritas sin nada dentro: un `<b> </b>` del correo original
     # acaba como `** **`, que no se ve en negrita ni dice nada.
-    return _ENFASIS_VACIO.sub(" ", texto)
+    texto = _ENFASIS_VACIO.sub(" ", texto)
+    return _juntar_enfasis(texto)
+
+
+def _juntar_enfasis(texto: str) -> str:
+    """Une dos negritas pegadas: ``**Resp****.****M****arco**`` → ``**Resp.Marco**``.
+
+    Word parte una frase en negrita en varios `<span>` en cuanto cambia algo —el
+    idioma, el resaltado, una corrección del corrector— y cada trozo sale con su
+    propio par de marcadores. Al juntarlos queda ``****``, que en Markdown no es
+    nada: ni cierra ni abre, y se queda escrito en medio del texto.
+
+    Era lo que hacía leer ``Fecha Límite de conformidad****➔ Jueves 20``.
+    """
+    anterior = None
+    # En bucle porque `******` todavía deja `**` tras la primera pasada.
+    while texto != anterior:
+        anterior = texto
+        texto = texto.replace("****", "").replace("____", "")
+    return texto
 
 
 def _de_texto(texto: str) -> str:

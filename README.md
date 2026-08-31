@@ -150,11 +150,22 @@ estaban. Así el `.md` se puede mover de carpeta, mandar por otro lado o guardar
 en un repositorio sin que se rompa nada. El precio es el tamaño —base64 ocupa un
 tercio más—, así que hay `--max-imagen` (2 MB por omisión) y `--sin-imagenes`.
 
-**El HTML se limpia antes de convertirlo**, y esto se nota mucho. Un correo
-escrito en Word trae cientos de espacios duros (`&nbsp;`) y caracteres de ancho
-cero: sin quitarlos, el Markdown sale con sangrías fantasma y líneas que parecen
-vacías. También se deshacen las tablas de una sola columna, que no son datos sino
-cajas con borde; las tablas de verdad se respetan.
+**El HTML se limpia antes de convertirlo**, y es lo que más se nota. Un correo
+escrito en Word trae, todo a la vez:
+
+| Lo que trae | Lo que pasaba sin limpiarlo |
+|---|---|
+| cientos de `&nbsp;` y caracteres de ancho cero | sangrías fantasma y líneas que parecen vacías |
+| etiquetas `<o:p>` | el doble de saltos de línea que el original |
+| texto en fuente **Wingdings** | una flecha `➔` se archivaba como una `à` suelta |
+| la negrita partida en varios `<span>` | `Fecha límite****➔ Jueves` en medio del texto |
+| la firma maquetada con una tabla | una tabla de Markdown ilegible |
+| tablas con `colspan` | el visor descartaba una columna entera |
+| el logo de la firma | pegado al nombre, partiendo la línea |
+
+Las tablas **de datos** se respetan y se cuadran para que ningún visor pierda
+columnas. Lo que se deshace son las de maquetación: las de una sola columna
+—cajas con borde— y las que llevan el logo dentro, que son firmas.
 
 `--sin-hilo` corta por la primera cabecera de mensaje citado (`De:`, `From:`…).
 Es una heurística y por eso hay que pedirla.

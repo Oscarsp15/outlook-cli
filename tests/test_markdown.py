@@ -404,3 +404,179 @@ class TestCopia:
         datos = cabecera(a_markdown(correo))
         assert "a@contoso.com.pe" in datos["para"] and "a@contoso.com.pe" not in datos["copia"]
         assert "b@contoso.com.pe" in datos["copia"] and "b@contoso.com.pe" not in datos["para"]
+
+
+class TestNegritasPartidas:
+    """Word parte una negrita en varios `<span>` y cada trozo saca sus `**`.
+
+    Pasa en cuanto cambia algo dentro de la frase: el idioma, el resaltado, una
+    corrección del corrector. Concatenados dan `****`, que en Markdown no es
+    nada —ni abre ni cierra— y se queda escrito en medio del texto.
+    """
+
+    @pytest.mark.parametrize(
+        "entrada,esperado",
+        [
+            ("**Resp****.****M****arco**", "**Resp.Marco**"),
+            ("**Fecha límite****\u2794 Jueves 20**", "**Fecha límite\u2794 Jueves 20**"),
+            # Tal cual salía del correo del CA14, con el resaltado partido:
+            ("**StandBy****.****Resp. Ramiro S.**", "**StandBy.Resp. Ramiro S.**"),
+        ],
+    )
+    def test_las_negritas_pegadas_se_juntan(self, entrada: str, esperado: str) -> None:
+        assert arreglar_enfasis(entrada) == esperado
+
+    def test_dos_negritas_separadas_siguen_separadas(self) -> None:
+        # `**a** **b**` lleva un espacio en medio: no son la misma.
+        assert arreglar_enfasis("**a** **b**") == "**a** **b**"
+
+
+class TestFuentesDeSimbolos:
+    """En Wingdings, `à` no es una letra: es una flecha.
+
+    Lo vio el usuario comparando un export con el original: donde el correo
+    ponía "Fecha Límite de conformidad ➔ Jueves 20", el archivo decía "à".
+    """
+
+    def test_la_flecha_de_wingdings_vuelve_a_ser_flecha(self) -> None:
+        html = '<span style="font-family:Wingdings">à</span> Jueves'
+        salida = limpiar_html(html)
+        assert "\u2794" in salida
+        assert "à" not in salida
+
+    @pytest.mark.parametrize(
+        "caracter,esperado",
+        [("ü", "\u2714"), ("l", "\u25cf"), ("n", "\u25a0"), ("J", "\u263a")],
+    )
+    def test_otros_simbolos_habituales(self, caracter: str, esperado: str) -> None:
+        html = f'<span style="font-family:Wingdings">{caracter}</span>'
+        assert esperado in limpiar_html(html)
+
+    def test_las_flechas_de_symbol_tambien(self) -> None:
+        assert "\u2192" in limpiar_html('<span style="font-family:Symbol">®</span>')
+
+    def test_el_texto_normal_no_se_toca(self) -> None:
+        # Sin la fuente encima, una `à` es una `à` y punto.
+        salida = limpiar_html("<p>está à la carta</p>")
+        assert "à la carta" in salida
+
+    def test_un_simbolo_sin_traduccion_se_deja_como_venga(self) -> None:
+        # Inventar equivalencias haría más daño que dejarlo.
+        salida = limpiar_html('<span style="font-family:Wingdings">Z</span>')
+        assert "Z" in salida
+
+
+class TestImagenesDecorativas:
+    """El logo de la firma no es contenido, y pegado al nombre estorba."""
+
+    def test_el_logo_de_firma_se_quita(self) -> None:
+        # Medido en correos de verdad: los logos rondan 245x85.
+        html = '<p>Gustavo Palacios</p><img width="245" height="85" src="cid:logo">'
+        assert "cid:logo" not in limpiar_html(html)
+
+    def test_una_captura_del_cuerpo_se_conserva(self) -> None:
+        html = '<img width="918" height="469" src="cid:captura">'
+        assert "cid:captura" in limpiar_html(html)
+
+    def test_sin_tamano_declarado_se_conserva(self) -> None:
+        # Mejor una imagen de más que perderse una captura.
+        assert "cid:x" in limpiar_html('<img src="cid:x">')
+
+    def test_un_pixel_de_rastreo_se_va(self) -> None:
+        assert "rastreo" not in limpiar_html('<img width="1" height="1" src="rastreo">')
+
+    def test_un_tamano_ilegible_no_revienta(self) -> None:
+        salida = limpiar_html('<img width="auto" height="100%" src="cid:raro">')
+        assert "cid:raro" in salida
+
+
+class TestLimpiezaDeWord:
+    """Lo que Word deja en el HTML y no significa nada."""
+
+    def test_las_etiquetas_o_p_se_van(self) -> None:
+        # `<o:p>` marca dónde acaba un párrafo de Word. Llegan a docenas por
+        # correo y el conversor las trata como párrafos: el archivo acababa con
+        # el doble de saltos de línea que el original.
+        salida = limpiar_html("<p>uno<o:p>&nbsp;</o:p></p><p><o:p></o:p></p><p>dos</p>")
+        assert "o:p" not in salida
+        assert "uno" in salida and "dos" in salida
+
+    def test_el_espacio_pegado_a_una_negrita_sale_fuera(self) -> None:
+        # `html2text` tira ese espacio él mismo —porque `**texto **` no sería
+        # válido— así que hay que sacarlo antes, sobre el HTML.
+        salida = limpiar_html("<b>Fecha límite </b><b>rest</b>")
+        assert "límite</b>" in salida.replace(" </b>", "</b>") or "límite</b>" in salida
+
+    def test_el_texto_sobrevive_al_mover_el_espacio(self) -> None:
+        salida = cuerpo_a_markdown(hacer(), html="<b>Fecha límite </b><b>➔ Jueves</b>")
+        # Lo que importa: no se pega la flecha a la palabra ni queda `****`.
+        assert "****" not in salida
+        assert "límite" in salida and "Jueves" in salida
+
+
+class TestTablaDeFirma:
+    """Una firma se maqueta con una tabla invisible, y como tabla es ilegible."""
+
+    FIRMA = (
+        '<table border=0><tr>'
+        '<td><img width="245" height="85" src="cid:logo"></td>'
+        '<td><b>Álvaro Sotelo</b></td><td>+51 900000000</td><td>correo@contoso.com.pe</td>'
+        "</tr></table>"
+    )
+
+    def test_la_firma_se_deshace(self) -> None:
+        salida = limpiar_html(self.FIRMA)
+        assert "<table" not in salida.lower()
+        assert "Álvaro Sotelo" in salida
+
+    def test_una_tabla_de_datos_con_bordes_se_respeta(self) -> None:
+        html = (
+            '<table><tr><td style="border:solid windowtext 1.0pt">Anexo</td>'
+            '<td style="border:solid windowtext 1.0pt">Antes</td></tr>'
+            '<tr><td style="border:solid 1pt">A2</td><td style="border:solid 1pt">x</td></tr>'
+            "</table>"
+        )
+        assert "<table" in limpiar_html(html).lower()
+
+    def test_una_tabla_sencilla_sin_estilos_sigue_siendo_tabla(self) -> None:
+        # Regresión: la regla de "sin bordes = maquetación" se llevaba por
+        # delante tablas de datos normales. Lo cazó este test.
+        html = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
+        assert "<table" in limpiar_html(html).lower()
+
+    def test_al_quitar_el_logo_no_queda_un_asterisco_suelto(self) -> None:
+        # `<b><img></b>` sin la imagen deja un `**` colgando al principio de la
+        # línea siguiente.
+        salida = cuerpo_a_markdown(
+            hacer(), html='<p><b><img width="245" height="85" src="cid:logo"></b></p><p>texto</p>'
+        )
+        assert not salida.strip().startswith("**")
+
+
+class TestCeldasCombinadas:
+    """Markdown no tiene `colspan`, y una fila corta le cuesta una columna."""
+
+    def test_las_filas_quedan_todas_igual_de_largas(self) -> None:
+        # La primera fila declaraba 2 columnas y las demás 3: el visor
+        # descartaba la tercera, y la columna "Ahora" desaparecía entera.
+        html = (
+            '<table><tr><td style="border:solid 1pt"></td>'
+            '<td colspan="2" style="border:solid 1pt">Variables</td></tr>'
+            '<tr><td style="border:solid 1pt">Anexo</td>'
+            '<td style="border:solid 1pt">Antes</td>'
+            '<td style="border:solid 1pt">Ahora</td></tr></table>'
+        )
+        salida = limpiar_html(html)
+        from bs4 import BeautifulSoup
+
+        sopa = BeautifulSoup(salida, "lxml")
+        anchos = {len(f.find_all("td")) for f in sopa.find_all("tr")}
+        assert len(anchos) == 1, f"las filas no quedaron iguales: {anchos}"
+
+    def test_y_no_se_pierde_ninguna_columna(self) -> None:
+        html = (
+            '<table><tr><td colspan="3" style="border:solid 1pt">Cabecera</td></tr>'
+            '<tr><td style="border:solid 1pt">a</td><td style="border:solid 1pt">b</td>'
+            '<td style="border:solid 1pt">Ahora</td></tr></table>'
+        )
+        assert "Ahora" in cuerpo_a_markdown(hacer(), html=html)

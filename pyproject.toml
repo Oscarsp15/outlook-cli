@@ -66,8 +66,12 @@ mypy_path = "src"
 strict = true
 # `win32com` no trae anotaciones de tipo.
 [[tool.mypy.overrides]]
-module = ["win32com.*", "pythoncom.*"]
+# Ninguna de las tres trae anotaciones utilizables: `win32com` y `pythoncom`
+# porque son COM en crudo, y `bs4` porque no reexporta sus nombres de forma
+# que mypy los vea, aunque en tiempo de ejecución existan.
+module = ["win32com.*", "pythoncom.*", "bs4.*", "html2text.*"]
 ignore_missing_imports = true
+follow_imports = "skip"
 
 [[tool.mypy.overrides]]
 # El adaptador manipula objetos COM, que son `Any` por naturaleza.
