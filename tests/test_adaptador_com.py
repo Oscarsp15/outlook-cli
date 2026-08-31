@@ -390,3 +390,60 @@ class TestFechas:
         adaptador, _ = buzon([correo])
         salida = list(adaptador.buscar(Consulta()))
         assert len(salida) == 1 and salida[0].recibido is None
+
+
+class TestCorreosEnviados:
+    """Los enviados tienen dos particularidades que costaron un fallo cada una."""
+
+    def test_el_remitente_propio_se_resuelve_por_la_libreta(self) -> None:
+        # En un correo ENVIADO la propiedad MAPI del SMTP no está —el remitente
+        # eres tú— y hay que preguntarle a la libreta de direcciones. Sin ese
+        # segundo camino, cada correo propio se archivaba con el identificador
+        # X.500 de 120 caracteres en vez de con la dirección.
+        correo = CorreoFalso(
+            remitente="/O=EXCHANGELABS/OU=EXCHANGE ADMINISTRATIVE GROUP/CN=RECIPIENTS/CN=abc",
+            smtp_libreta="alvaro.sotelo@contoso.com.pe",
+        )
+        adaptador, _ = buzon([correo])
+        assert list(adaptador.buscar(Consulta()))[0].remitente == "alvaro.sotelo@contoso.com.pe"
+
+    def test_la_propiedad_mapi_manda_sobre_la_libreta(self) -> None:
+        # Leer una propiedad del elemento cuesta menos que consultar la libreta.
+        correo = CorreoFalso(
+            remitente="/O=EXCHANGELABS/CN=abc",
+            smtp_real="por-propiedad@contoso.com.pe",
+            smtp_libreta="por-libreta@contoso.com.pe",
+        )
+        adaptador, _ = buzon([correo])
+        assert list(adaptador.buscar(Consulta()))[0].remitente == "por-propiedad@contoso.com.pe"
+
+    def test_los_repetidos_de_la_copia_se_quitan(self) -> None:
+        # Una lista de distribución que se expande deja el mismo nombre varias
+        # veces; con dieciséis personas en copia eso es ilegible.
+        correo = CorreoFalso(
+            copia="Gustavo; Beatriz; Gustavo; Ramiro; Beatriz",
+        )
+        adaptador, _ = buzon([correo])
+        assert list(adaptador.buscar(Consulta()))[0].copia == (
+            "Gustavo", "Beatriz", "Ramiro",
+        )
+
+    def test_y_se_conserva_el_orden(self) -> None:
+        correo = CorreoFalso(copia="Zoe; Ana; Zoe; Beto")
+        adaptador, _ = buzon([correo])
+        assert list(adaptador.buscar(Consulta()))[0].copia == ("Zoe", "Ana", "Beto")
+
+    def test_para_y_copia_se_leen_por_separado(self) -> None:
+        correo = CorreoFalso(para="a@contoso.com.pe; b@contoso.com.pe", copia="c@contoso.com.pe")
+        salida = list(adaptador_y_buzon(correo).buscar(Consulta()))[0]
+        assert salida.destinatarios == ("a@contoso.com.pe", "b@contoso.com.pe")
+        assert salida.copia == ("c@contoso.com.pe",)
+
+    def test_sin_copia_queda_vacia(self) -> None:
+        adaptador, _ = buzon([CorreoFalso(copia="")])
+        assert list(adaptador.buscar(Consulta()))[0].copia == ()
+
+
+def adaptador_y_buzon(correo):
+    adaptador, _ = buzon([correo])
+    return adaptador

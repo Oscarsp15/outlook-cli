@@ -186,9 +186,18 @@ class TestNombreDeArchivo:
         nombre = nombre_de_archivo(hacer(asunto="pase | corte: AGO '26 <x>"))
         assert not set(nombre) & set('<>:"/\\|?*')
 
-    def test_una_ruta_en_el_asunto_no_escapa(self) -> None:
+    def test_una_ruta_en_el_asunto_no_escapa(self, tmp_path) -> None:
+        # Lo que importa es que no pueda salirse de la carpeta, y eso lo
+        # garantiza que no queden separadores. Que sobrevivan unos puntos en el
+        # nombre es feo pero inofensivo: `..-..-Windows-evil.md` es un archivo
+        # normal con nombre raro.
+        #
+        # El test antes exigía además que no hubiera ".." en el nombre, y esa
+        # condición se cayó al dejar de cortar el asunto por las barras — que es
+        # justo lo que hacía perder media frase en un asunto con "tasa/plazo".
         nombre = nombre_de_archivo(hacer(asunto=r"..\..\Windows\evil"))
-        assert "\\" not in nombre and ".." not in nombre
+        assert "\\" not in nombre and "/" not in nombre
+        assert (tmp_path / nombre).resolve().parent == tmp_path.resolve()
 
     def test_sin_fecha_lo_dice_en_el_nombre(self) -> None:
         assert nombre_de_archivo(hacer(recibido=None)).startswith("sin-fecha")

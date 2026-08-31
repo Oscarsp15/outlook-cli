@@ -89,3 +89,57 @@ class TestElCasoQueFallo:
         destino = base / nombre_de_carpeta_de_adjuntos(correo)
         nombre = ajustar_a_la_ruta(destino, "Outlook-j3e5tx3i.png")
         assert len(str(destino / nombre)) <= LIMITE_RUTA
+
+
+class TestTextoLibreComoNombre:
+    """Un asunto no es una ruta, y tratarlo como tal cuesta media frase.
+
+    Nació de un fallo real: el correo con asunto
+
+        S.31287 - NUEVO ESQUEMA DE RECAMBIO (CA08) — Base 106 Recompra: tasa/plazo vacíos
+
+    se exportó a un archivo llamado ``plazo vací.md``. La barra de "tasa/plazo"
+    se leyó como separador de ruta y se tiró todo lo de delante.
+    """
+
+    def test_la_barra_no_se_come_lo_de_delante(self) -> None:
+        from buzon.nombres import texto_a_nombre
+
+        salida = texto_a_nombre("Recompra: tasa/plazo vacíos.md", "respaldo")
+        assert "Recompra" in salida
+        assert "tasa" in salida
+        assert "/" not in salida
+
+    def test_la_barra_invertida_tampoco(self) -> None:
+        from buzon.nombres import texto_a_nombre
+
+        salida = texto_a_nombre(r"informe C:\ruta\rara.md", "respaldo")
+        assert "informe" in salida
+        assert "\\" not in salida
+
+    def test_sigue_siendo_un_nombre_valido(self) -> None:
+        from buzon.nombres import texto_a_nombre
+
+        salida = texto_a_nombre('a/b<c>d|e"f?g*h.md', "respaldo")
+        assert not set(salida) & set(r'<>:"/\|?*')
+
+    def test_para_adjuntos_se_sigue_cortando(self) -> None:
+        # `nombre_seguro` conserva su comportamiento: ahí la ruta SÍ puede ser
+        # un intento de escribir fuera de la carpeta.
+        from buzon.nombres import nombre_seguro
+
+        assert nombre_seguro(r"..\..\Windows\evil.dll", "x") == "evil.dll"
+
+    def test_el_asunto_completo_llega_al_nombre(self) -> None:
+        from datetime import datetime
+
+        from buzon.markdown import nombre_de_archivo
+        from buzon.modelos import Correo
+
+        asunto = ("S.31287 - NUEVO ESQUEMA DE RECAMBIO (CA08) — "
+                  "Base 106 Recompra: tasa/plazo vacíos")
+        correo = Correo("A" * 44, asunto, "a@b.pe", "A", (), datetime(2026, 8, 23),
+                        True, "Elementos enviados", False)
+        nombre = nombre_de_archivo(correo)
+        assert nombre.startswith("2026-08-23 S.31287")
+        assert "RECAMBIO" in nombre

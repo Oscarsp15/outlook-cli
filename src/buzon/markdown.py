@@ -360,10 +360,12 @@ def nombre_de_archivo(correo: Correo) -> str:
     La fecha delante hace que una carpeta de correos exportados se ordene sola
     por orden cronológico, que es como se quiere leer.
     """
-    from .nombres import nombre_seguro
+    from .nombres import texto_a_nombre
 
     fecha, asunto = _fecha_y_asunto(correo, 80)
-    return nombre_seguro(f"{fecha} {asunto}.md", f"{fecha} correo.md")
+    # `texto_a_nombre` y no `nombre_seguro`: un asunto con "tasa/plazo" no
+    # lleva una ruta dentro, y cortarlo por la barra se comía media frase.
+    return texto_a_nombre(f"{fecha} {asunto}.md", f"{fecha} correo.md")
 
 
 def nombre_de_carpeta_de_adjuntos(correo: Correo) -> str:
@@ -374,7 +376,7 @@ def nombre_de_carpeta_de_adjuntos(correo: Correo) -> str:
     pasar de 260 caracteres. Con el asunto entero es fácil pasarse, y entonces
     Outlook se niega a guardar con un error que no explica nada.
     """
-    from .nombres import nombre_seguro
+    from .nombres import texto_a_nombre
 
     fecha, asunto = _fecha_y_asunto(correo, 30)
-    return nombre_seguro(f"{fecha} {asunto} adjuntos", f"{fecha} adjuntos")
+    return texto_a_nombre(f"{fecha} {asunto} adjuntos", f"{fecha} adjuntos")

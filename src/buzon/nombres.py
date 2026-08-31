@@ -57,6 +57,26 @@ def nombre_seguro(nombre: str, respaldo: str) -> str:
     return nombre[:MAX_NOMBRE]
 
 
+def texto_a_nombre(texto: str, respaldo: str) -> str:
+    """Convierte texto libre —un asunto— en algo usable como nombre de archivo.
+
+    **No es lo mismo que `nombre_seguro`, y confundirlos cuesta datos.** Ahí el
+    texto puede ser una ruta entera que alguien mandó con mala idea, así que se
+    corta y se conserva solo la última parte. Aquí el texto es prosa: las barras
+    son parte de lo que se quiere decir.
+
+    El fallo que llevó a separarlas: el asunto
+
+        S.31287 - NUEVO ESQUEMA DE RECAMBIO (CA08) — Base 106 Recompra: tasa/plazo vacíos
+
+    acabó en un archivo llamado ``plazo vací.md``. La barra de ``tasa/plazo`` se
+    leyó como separador de ruta y se tiró todo lo de delante — justo la parte que
+    identificaba el correo.
+    """
+    texto = texto.replace("/", "-").replace("\\", "-")
+    return nombre_seguro(texto, respaldo)
+
+
 def ajustar_a_la_ruta(destino: Path, nombre: str) -> str:
     """Recorta el nombre para que ``destino/nombre`` no pase del límite.
 

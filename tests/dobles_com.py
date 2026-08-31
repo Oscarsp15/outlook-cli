@@ -72,6 +72,29 @@ class ColeccionFalsa:
         return self._elementos[i - 1]
 
 
+class UsuarioExchangeFalso:
+    def __init__(self, smtp: str | None) -> None:
+        self._smtp = smtp
+
+    @property
+    def PrimarySmtpAddress(self) -> str:  # noqa: N802
+        if not self._smtp:
+            raise RuntimeError("no está en la libreta")
+        return self._smtp
+
+
+class RemitenteFalso:
+    """Imita `item.Sender`, que es por donde se resuelve un remitente interno."""
+
+    def __init__(self, smtp: str | None) -> None:
+        self._smtp = smtp
+
+    def GetExchangeUser(self) -> UsuarioExchangeFalso:  # noqa: N802
+        if self._smtp is None:
+            raise RuntimeError("no es un usuario de Exchange")
+        return UsuarioExchangeFalso(self._smtp)
+
+
 class CorreoFalso:
     def __init__(
         self,
@@ -86,6 +109,8 @@ class CorreoFalso:
         para: str = "yo@ejemplo.pe",
         cuerpo: str = "el cuerpo",
         smtp_real: str | None = None,
+        smtp_libreta: str | None = None,
+        copia: str = "",
         revienta_en: str | None = None,
     ) -> None:
         self.Class = clase
@@ -96,12 +121,16 @@ class CorreoFalso:
         self.UnRead = sin_leer
         self.EntryID = entry_id or ("0" * 40 + f"{id(self):08x}")
         self.To = para
+        self.CC = copia
         self.Body = cuerpo
         self.Attachments = ColeccionFalsa(adjuntos or [])
         self.PropertyAccessor = PropertyAccessorFalso(
             {PR_SMTP_ADDRESS: smtp_real} if smtp_real else {}
         )
         self.Parent = CarpetaFalsa("Bandeja de entrada")
+        # `Sender.GetExchangeUser()` es el camino que sí funciona en los
+        # correos enviados, donde la propiedad MAPI del SMTP no está.
+        self.Sender = RemitenteFalso(smtp_libreta)
         # Para probar que un elemento ilegible no corta el listado entero.
         self._revienta_en = revienta_en
 

@@ -78,12 +78,23 @@ def _content_id(adjunto: Any) -> str:
 
 
 def _lista_de_personas(item: Any, campo: str) -> tuple[str, ...]:
-    """Parte "Para" o "CC", que llegan como un texto con punto y coma."""
+    """Parte "Para" o "CC", que llegan como un texto con punto y coma.
+
+    Se quitan los repetidos conservando el orden. No es manía: en un correo con
+    dieciséis personas en copia —cosa normal en una lista de distribución que se
+    expande, o cuando alguien añade a mano a quien ya estaba— aparecen cuatro o
+    cinco nombres dos veces, y leer eso cuesta.
+    """
     try:
         crudo = _texto(getattr(item, campo, ""))
     except Exception:  # noqa: BLE001
         return ()
-    return tuple(t.strip() for t in crudo.split(";") if t.strip())
+    vistos: dict[str, None] = {}
+    for trozo in crudo.split(";"):
+        nombre = trozo.strip()
+        if nombre:
+            vistos.setdefault(nombre, None)  # un dict conserva el orden
+    return tuple(vistos)
 
 
 def _texto(valor: Any) -> str:
@@ -270,12 +281,28 @@ class OutlookCOM:
         """
         if respaldo and not respaldo.startswith("/"):
             return respaldo
+
+        # Hacen falta dos caminos, y esto costó verlo: la propiedad MAPI vale
+        # para el correo RECIBIDO, pero en los ENVIADOS no está —el remitente
+        # eres tú— y hay que preguntarle a la libreta de direcciones. Sin el
+        # segundo camino, cada correo propio se archiva con el identificador
+        # X.500 de 120 caracteres en vez de con la dirección.
         try:
             smtp = item.PropertyAccessor.GetProperty(PR_SMTP_ADDRESS)
             if smtp:
                 return str(smtp)
-        except Exception:  # noqa: BLE001
-            log.debug("Sin PR_SMTP_ADDRESS; se deja la dirección original")
+        except Exception:  # noqa: BLE001 - normal en los enviados
+            log.debug("Sin PR_SMTP_ADDRESS; se prueba la libreta de direcciones")
+
+        try:
+            # Va el segundo porque consulta la libreta y cuesta más que leer una
+            # propiedad del propio elemento.
+            smtp = item.Sender.GetExchangeUser().PrimarySmtpAddress
+            if smtp:
+                return str(smtp)
+        except Exception:  # noqa: BLE001 - remitente externo o libreta sin acceso
+            log.debug("La libreta tampoco resolvió el remitente")
+
         return respaldo
 
     def _a_correo(
