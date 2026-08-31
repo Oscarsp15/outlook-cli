@@ -162,10 +162,23 @@ escrito en Word trae, todo a la vez:
 | la firma maquetada con una tabla | una tabla de Markdown ilegible |
 | tablas con `colspan` | el visor descartaba una columna entera |
 | el logo de la firma | pegado al nombre, partiendo la línea |
+| **cada línea como un `<p>` de margen cero** | **una línea en blanco entre cada una** |
+| una negrita que cruza un párrafo | asteriscos sueltos, visibles |
 
 Las tablas **de datos** se respetan y se cuadran para que ningún visor pierda
 columnas. Lo que se deshace son las de maquetación: las de una sola columna
 —cajas con borde— y las que llevan el logo dentro, que son firmas.
+
+El de los párrafos es el que más se nota. Word escribe **cada línea como un
+`<p>` con el margen a cero**: en Outlook se ven seguidas, pero un conversor las
+trata como párrafos y separa cada una. Una consulta SQL pegada en un correo
+salía con un hueco entre cada línea, imposible de copiar. Un párrafo con margen
+de verdad sigue separando, y uno vacío sigue dando su línea en blanco.
+
+Y las imágenes se miden **por sus bytes, no por lo que declara la etiqueta**:
+muchos correos las traen con un `max-width` y sin tamaño, y ahí no hay forma de
+distinguir un logo de una captura. `imagenes.py` lee la cabecera de PNG, GIF y
+JPEG, que es donde está el dato de verdad.
 
 `--sin-hilo` corta por la primera cabecera de mensaje citado (`De:`, `From:`…).
 Es una heurística y por eso hay que pedirla.

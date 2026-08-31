@@ -175,6 +175,81 @@ def _quitar_inventos_de_word(sopa: object) -> None:
         etiqueta.decompose()
 
 
+_MEDIDA = re.compile(r"^-?([\d.]+)\s*[a-z%]*$")
+
+
+def _es_cero(medida: str) -> bool:
+    """Si una medida de CSS es cero a efectos prácticos.
+
+    Word escribe cosas como ``0.0001pt``, que es cero con otro nombre.
+    """
+    encontrado = _MEDIDA.match(medida.strip())
+    if not encontrado:
+        return False
+    try:
+        return float(encontrado.group(1)) < 0.01
+    except ValueError:
+        return False
+
+
+def _margenes_verticales(estilo: str) -> tuple[str, str] | None:
+    """Saca el margen de arriba y el de abajo de un `style`, o `None` si no hay."""
+    partes = {
+        t.split(":", 1)[0].strip().lower(): t.split(":", 1)[1].strip()
+        for t in estilo.split(";")
+        if ":" in t
+    }
+    arriba = abajo = None
+
+    if "margin" in partes:
+        # La abreviatura de CSS: 1 valor es todo; 2, arriba/abajo y los lados;
+        # 3, arriba, lados y abajo; 4, en el sentido de las agujas del reloj.
+        valores = partes["margin"].split()
+        if len(valores) == 1 or len(valores) == 2:
+            arriba = abajo = valores[0]
+        elif len(valores) == 3 or len(valores) >= 4:
+            arriba, abajo = valores[0], valores[2]
+
+    arriba = partes.get("margin-top", arriba)
+    abajo = partes.get("margin-bottom", abajo)
+    if arriba is None or abajo is None:
+        return None
+    return arriba, abajo
+
+
+def _parrafos_pegados_a_lineas(sopa: object) -> None:
+    """Convierte en líneas los párrafos que en Outlook no dejan hueco.
+
+    Word y Outlook escriben **cada línea como un ``<p>`` propio**, con el margen
+    a cero. En pantalla eso se ve como líneas seguidas; pero un conversor los
+    trata como párrafos de verdad y mete una línea en blanco entre cada uno.
+
+    El resultado era que una consulta SQL pegada en un correo salía así:
+
+        select
+        <línea en blanco>
+        feccorte,feccortercc,
+        <línea en blanco>
+        count(*) as total,
+
+    Imposible de copiar y pegar, y sobre todo: **no es lo que pone el correo**.
+    Lo mismo le pasaba a las firmas y a las direcciones.
+
+    Un párrafo con margen arriba y abajo a cero pasa a ser una línea con su
+    salto. Los que sí tienen margen se quedan como párrafos, y los párrafos
+    vacíos siguen dando la línea en blanco que les toca.
+    """
+    from bs4 import BeautifulSoup
+
+    fabrica = BeautifulSoup("", "lxml")
+    for parrafo in sopa.find_all("p"):  # type: ignore[attr-defined]
+        margenes = _margenes_verticales(str(parrafo.get("style", "")))
+        if margenes is None or not all(_es_cero(m) for m in margenes):
+            continue
+        parrafo.append(fabrica.new_tag("br"))
+        parrafo.unwrap()
+
+
 def _cuadrar_tabla(tabla: object) -> None:
     """Deja todas las filas con el mismo número de celdas.
 
@@ -271,6 +346,7 @@ def limpiar_html(html: str) -> str:
 
     sopa = BeautifulSoup(html, "lxml")
     _quitar_inventos_de_word(sopa)
+    _parrafos_pegados_a_lineas(sopa)
     _traducir_simbolos(sopa)
     _sacar_espacios_de_enfasis(sopa)
 
@@ -312,16 +388,35 @@ def embeber_imagenes(html: str, adjuntos: list[tuple[Adjunto, bytes]]) -> str:
     """
     import base64
 
+    from .imagenes import dimensiones
+
     for adjunto, datos in adjuntos:
         if not adjunto.es_imagen or not adjunto.content_id:
             continue
+
+        # Se mide la imagen de verdad, no la que declara la etiqueta. Muchos
+        # correos traen las imágenes con un `max-width` y sin tamaño, y ahí no
+        # hay forma de distinguir el logo de una firma de una captura: lo dicen
+        # los bytes. Si no se reconoce el formato se deja pasar.
+        medida = dimensiones(datos)
+        if medida and medida[0] * medida[1] < AREA_DECORATIVA:
+            continue
+
         codificada = base64.b64encode(datos).decode("ascii")
         uri = f"data:{_tipo_de_imagen(adjunto.nombre)};base64,{codificada}"
         # El `cid:` puede venir con o sin los <> que lleva en la cabecera MIME.
         cid = adjunto.content_id.strip("<>")
         for forma in (f"cid:{cid}", f"cid:&lt;{cid}&gt;"):
             html = html.replace(forma, uri)
-    return html
+
+    # Las que quedan apuntando a un `cid:` no se embebieron —son logos, o no se
+    # pudieron leer— y ese identificador solo significa algo dentro de Outlook.
+    # Dejarlas sería poner en el archivo un `![](cid:algo)` que nadie puede
+    # abrir: mejor quitarlas.
+    return _SIN_EMBEBER.sub("", html)
+
+
+_SIN_EMBEBER = re.compile(r"<img[^>]*src\s*=\s*[\"']?cid:[^>]*>", re.IGNORECASE)
 
 
 def _yaml(valor: str) -> str:
@@ -436,7 +531,36 @@ def arreglar_enfasis(texto: str) -> str:
     # Y se tiran las negritas sin nada dentro: un `<b> </b>` del correo original
     # acaba como `** **`, que no se ve en negrita ni dice nada.
     texto = _ENFASIS_VACIO.sub(" ", texto)
-    return _juntar_enfasis(texto)
+    texto = _juntar_enfasis(texto)
+    return _cerrar_enfasis_por_linea(texto)
+
+
+def _cerrar_enfasis_por_linea(texto: str) -> str:
+    """Cierra en su línea las negritas que se abren y cierran en líneas distintas.
+
+    En HTML un ``<b>`` puede abarcar varios párrafos; en Markdown **no**: una
+    negrita no cruza una línea en blanco. Lo que salía era:
+
+        adjunto mi control de horas del **hasta el 24/08/2026
+        <línea en blanco>
+        ** Quedo atento a tus comentarios.
+
+    Los asteriscos se veían literales en las dos líneas. Se cierra la negrita al
+    acabar la línea y se tira el marcador huérfano que quedaba abajo.
+    """
+    salida: list[str] = []
+    abierta = False
+    for linea in texto.split("\n"):
+        if abierta and "**" in linea:
+            # El primer marcador de esta línea cerraba la negrita de arriba, que
+            # ya se cerró en su sitio: sobra.
+            linea = linea.replace("**", "", 1)
+            abierta = False
+        if linea.count("**") % 2:
+            linea += "**"
+            abierta = True
+        salida.append(linea)
+    return "\n".join(salida)
 
 
 def _juntar_enfasis(texto: str) -> str:

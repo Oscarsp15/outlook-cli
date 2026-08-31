@@ -580,3 +580,81 @@ class TestCeldasCombinadas:
             '<td style="border:solid 1pt">Ahora</td></tr></table>'
         )
         assert "Ahora" in cuerpo_a_markdown(hacer(), html=html)
+
+
+class TestParrafosPegados:
+    """Word escribe cada línea como un `<p>` con margen cero.
+
+    En Outlook eso se ve como líneas seguidas, pero el conversor las trata como
+    párrafos y mete una línea en blanco entre cada una. Una consulta SQL pegada
+    en un correo salía con un hueco entre cada línea: imposible de copiar, y
+    sobre todo, no es lo que pone el correo.
+    """
+
+    SQL = (
+        '<p style="margin: 0px">select</p>'
+        '<p style="margin: 0px">feccorte,</p>'
+        '<p style="margin: 0px">count(*) as total</p>'
+    )
+
+    def test_las_lineas_no_se_separan(self) -> None:
+        salida = cuerpo_a_markdown(hacer(), html=self.SQL)
+        assert "\n\n" not in salida.strip()
+        assert "select" in salida and "count(*)" in salida
+
+    @pytest.mark.parametrize(
+        "estilo",
+        [
+            "margin: 0px",
+            "margin: 0px 0px 0px 47px",
+            "margin-top: 0px; margin-bottom: 0px",
+            "margin: 0cm 0cm 0.0001pt",  # el cero con otro nombre, de Word
+        ],
+    )
+    def test_reconoce_las_formas_de_escribir_cero(self, estilo: str) -> None:
+        html = f'<p style="{estilo}">uno</p><p style="{estilo}">dos</p>'
+        assert "\n\n" not in cuerpo_a_markdown(hacer(), html=html).strip()
+
+    def test_un_parrafo_con_margen_de_verdad_sigue_separando(self) -> None:
+        html = '<p style="margin: 12pt 0">uno</p><p style="margin: 12pt 0">dos</p>'
+        assert "\n\n" in cuerpo_a_markdown(hacer(), html=html)
+
+    def test_sin_estilo_no_se_toca(self) -> None:
+        assert "\n\n" in cuerpo_a_markdown(hacer(), html="<p>uno</p><p>dos</p>")
+
+
+class TestNegritaQueCruzaLineas:
+    def test_se_cierra_en_su_linea(self) -> None:
+        # En HTML un <b> puede abarcar varios párrafos; en Markdown no.
+        entrada = "control de horas del **hasta el 24/08\n\n** Quedo atento."
+        salida = arreglar_enfasis(entrada)
+        for linea in salida.split("\n"):
+            assert linea.count("**") % 2 == 0, f"quedó suelto en: {linea!r}"
+
+    def test_el_texto_no_se_pierde(self) -> None:
+        salida = arreglar_enfasis("**hasta el 24/08\n\n** Quedo atento.")
+        assert "hasta el 24/08" in salida and "Quedo atento" in salida
+
+
+class TestImagenesQueNoSeEmbeben:
+    def test_un_logo_pequeno_no_entra_en_el_archivo(self) -> None:
+        import struct
+
+        logo = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8 + struct.pack(">II", 245, 85)
+        adjunto = Adjunto("logo.png", 20825, 1, "logo@01D")
+        salida = embeber_imagenes('<img src="cid:logo@01D">', [(adjunto, logo)])
+        assert "data:image" not in salida
+
+    def test_una_captura_grande_si(self) -> None:
+        import struct
+
+        captura = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8 + struct.pack(">II", 918, 469)
+        adjunto = Adjunto("captura.png", 430542, 1, "cap@01D")
+        salida = embeber_imagenes('<img src="cid:cap@01D">', [(adjunto, captura)])
+        assert "data:image/png;base64," in salida
+
+    def test_no_queda_una_referencia_rota(self) -> None:
+        # Un `![](cid:algo)` en el archivo no lo puede abrir nadie.
+        salida = embeber_imagenes('<p>hola</p><img src="cid:loquesea">', [])
+        assert "cid:" not in salida
+        assert "hola" in salida
