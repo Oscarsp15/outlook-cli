@@ -76,7 +76,12 @@ class BuzonEnMemoria:
             entregados += 1
             yield correo
 
-    def obtener(self, id_correo: str, con_cuerpo: bool = True) -> Correo:
+    def obtener(
+        self,
+        id_correo: str,
+        con_cuerpo: bool = True,
+        con_html: bool = False,
+    ) -> Correo:
         for correo in self._correos:
             if correo.id == id_correo or correo.id_corto == id_correo:
                 return correo

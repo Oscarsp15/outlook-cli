@@ -1,0 +1,91 @@
+"""El ajuste de nombres al límite de ruta de Windows.
+
+Este archivo nació de un fallo real: exportar un correo con adjuntos a una
+carpeta honda falló con
+
+    com_error: ... 'No se pueden guardar los datos adjuntos. La ruta de acceso
+    no existe.'
+
+La carpeta sí existía. Lo que pasaba es que la ruta completa medía 263
+caracteres y Windows corta en 260 — y la interfaz COM de Outlook usa la API
+antigua, que no admite rutas largas ni con la opción del registro activada.
+
+El saneado de nombres en sí está en `test_seguridad.py`; aquí solo el largo.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from buzon.errores import RutaDemasiadoLarga
+from buzon.nombres import LIMITE_RUTA, ajustar_a_la_ruta
+
+
+class TestAjusteAlLimite:
+    def test_un_nombre_que_cabe_no_se_toca(self) -> None:
+        destino = Path(r"C:\correos")
+        assert ajustar_a_la_ruta(destino, "informe.pdf") == "informe.pdf"
+
+    def test_se_recorta_hasta_que_cabe(self) -> None:
+        destino = Path("C:/" + "x" * 180)
+        ajustado = ajustar_a_la_ruta(destino, "y" * 200 + ".pdf")
+        assert len(str(destino)) + 1 + len(ajustado) <= LIMITE_RUTA
+
+    def test_se_conserva_la_extension(self) -> None:
+        # Es lo que decide con qué programa se abre: recortarla sería peor que
+        # recortar el nombre.
+        destino = Path("C:/" + "x" * 200)
+        assert ajustar_a_la_ruta(destino, "y" * 100 + ".xlsx").endswith(".xlsx")
+
+    def test_sin_extension_tambien_funciona(self) -> None:
+        destino = Path("C:/" + "x" * 200)
+        ajustado = ajustar_a_la_ruta(destino, "z" * 100)
+        assert len(str(destino)) + 1 + len(ajustado) <= LIMITE_RUTA
+
+    def test_no_deja_el_nombre_terminando_en_espacio_ni_punto(self) -> None:
+        # Windows no admite archivos que acaben en espacio o punto: el recorte
+        # podría dejar uno justo en el corte.
+        destino = Path("C:/" + "x" * 200)
+        ajustado = ajustar_a_la_ruta(destino, "hola mundo " + "y" * 100 + ".pdf")
+        assert not ajustado.replace(".pdf", "").endswith((" ", "."))
+
+    def test_si_ni_recortando_cabe_lo_dice_claro(self) -> None:
+        # El problema entonces no es el nombre, es la carpeta de destino.
+        destino = Path("C:/" + "x" * (LIMITE_RUTA - 5))
+        with pytest.raises(RutaDemasiadoLarga, match="demasiado honda"):
+            ajustar_a_la_ruta(destino, "informe.pdf")
+
+    def test_y_sugiere_qué_hacer(self) -> None:
+        destino = Path("C:/" + "x" * (LIMITE_RUTA - 5))
+        with pytest.raises(RutaDemasiadoLarga) as excepcion:
+            ajustar_a_la_ruta(destino, "informe.pdf")
+        assert excepcion.value.sugerencia
+        assert "raíz" in excepcion.value.sugerencia
+
+
+class TestElCasoQueFallo:
+    """El caso exacto que reventó, para que no vuelva."""
+
+    def test_el_correo_de_distribucion_de_bases(self) -> None:
+        from datetime import datetime
+
+        from buzon.markdown import nombre_de_carpeta_de_adjuntos
+        from buzon.modelos import Correo
+
+        asunto = (
+            "RE: ASIGNACIÓN DE CARTERAS: AGO '26 | INTERFACES CONTINGENCIA "
+            "SHAREPOINT (SP) | CORTE:  AGO '26    RCC: JUL '26 | Act. Semanal 30.Ago"
+        )
+        correo = Correo(
+            "A" * 44, asunto, "a@b.pe", "A", (), datetime(2026, 8, 30),
+            True, "Bandeja de entrada", False,
+        )
+        base = Path(
+            r"C:\Users\usuario\AppData\Local\Temp\claude"
+            r"\C--Users-usuario-Desktop-proyecto-de-ejemplo"
+            r"\d3964f66-2375-429a-88d7-a5cf977a1dcc\scratchpad\notas"
+        )
+        destino = base / nombre_de_carpeta_de_adjuntos(correo)
+        nombre = ajustar_a_la_ruta(destino, "Outlook-j3e5tx3i.png")
+        assert len(str(destino / nombre)) <= LIMITE_RUTA

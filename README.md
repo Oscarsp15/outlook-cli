@@ -64,6 +64,7 @@ buzon listar --desde 7d             # de la última semana
 buzon buscar "pase a producción"    # buscar en cualquier parte
 buzon ver C70C0000                  # leer uno
 buzon adjuntos C70C0000 -o ./descargas
+buzon md C70C0000 -o notas/         # exportar a Markdown
 buzon exportar --desde 1m > correos.jsonl
 ```
 
@@ -107,6 +108,47 @@ buzon buscar "pase"   --en asunto      # rápido
 Sin `--en`, busca en todo. Buscar en el cuerpo obliga a traer el texto completo
 de cada correo, que es la propiedad más pesada; si sabes que está en el asunto,
 acótalo y va mucho más rápido.
+
+### Exportar un correo a Markdown
+
+```bash
+buzon md C70C0000                                  # a la salida estándar
+buzon md C70C0000 -o notas/                        # con nombre automático
+buzon md C70C0000 -o pase.md --sin-hilo            # sin la cadena de respuestas
+buzon md C70C0000 -o notas/ --con-adjuntos         # y los adjuntos al lado
+```
+
+El archivo lleva una cabecera YAML con el remitente, la fecha, los adjuntos y
+**el identificador del correo**, que es lo que lo hace rastreable: dentro de un
+año se puede volver al original en el buzón.
+
+```yaml
+---
+asunto: "RE: ASIGNACIÓN DE CARTERAS: AGO '26 | CORTE: AGO '26"
+de: "Operador Procesos"
+correo_de: "operadorprocesos@contoso.com.pe"
+para: ["Gustavo Palacios Vega", "Rolando Antonio Zegarra Pinto"]
+fecha: 2026-08-30T18:41:37
+carpeta: "Bandeja de entrada"
+adjuntos: ["Outlook-j3e5tx3i.png", "image.png"]
+id: 000000009C93B16D0DFBD24FBE5AD8427D0210B007...
+exportado: 2026-08-31T09:56:37
+---
+```
+
+El cuerpo sale del **HTML** del correo, no del texto plano, y la diferencia es
+grande: el texto plano trae los saltos de línea metidos cada 76 caracteres, y al
+pasarlo a Markdown cada trozo queda como un párrafo suelto. Del HTML se conservan
+las negritas, las listas y los enlaces. Con `--texto-plano` se fuerza el otro
+camino, que aun así junta los párrafos lo mejor que puede.
+
+`--sin-hilo` corta por la primera cabecera de mensaje citado (`De:`, `From:`…).
+Es una heurística y por eso hay que pedirla.
+
+Con `--con-adjuntos` se guardan al lado, en su propia carpeta, y el Markdown los
+enlaza **por el nombre que acabaron teniendo en disco**: si el correo traía
+cuatro `image.png`, en disco son `image.png`, `image (2).png`… y enlazar el
+nombre original dejaría tres de cada cuatro enlaces rotos.
 
 ### Encadenar con otros programas
 
@@ -227,22 +269,44 @@ mypy                      # tipos, en modo estricto
 ### Sobre la cobertura
 
 ```
-consulta.py     100%   ← el filtro: la lógica con riesgo
-protocolo.py    100%
-servicio.py      92%
-config.py        93%
-presentacion.py  86%
-outlook_com.py   24%   ← el adaptador COM
+consulta.py      100%   ← el filtro de búsqueda
+modelos.py       100%
+protocolo.py     100%
+markdown.py       98%
+nombres.py        94%
+servicio.py       92%
+presentacion.py   91%
+outlook_com.py    86%   ← el adaptador COM
+────────────────────
+TOTAL             91%
 ```
 
-Ese 24% es el número honesto y **es el resultado buscado, no un descuido**: el
-código que habla con COM no se puede probar sin Outlook delante. Justamente por
-eso se sacó de ahí todo lo que se pueda decidir sin Outlook, y eso sí está al
-100%. Del adaptador se prueban sus funciones puras —el saneado de nombres de
-adjunto— y el contrato de solo lectura.
+El adaptador no llega al 100% y no va a llegar: la parte que habla con COM
+—`Dispatch`, `Restrict`, `SaveAsFile`— solo se puede ejercitar con Outlook
+delante.
 
-Lo que el adaptador hace de verdad se comprueba ejecutándolo contra un buzón
-real. Así aparecieron dos fallos que ningún test de mentira habría encontrado: un
-`UnicodeEncodeError` al escribir el marcador de "sin leer" en una consola cp1252,
-y un asunto con `[/]` que rompía el detalle porque `rich` lo leía como formato.
-Los dos tienen ahora su test de regresión en `test_presentacion.py`.
+Lo que sí está probado son sus **decisiones**, que es donde caben los errores:
+descartar lo que no es un correo, traducir un remitente interno de Exchange,
+resolver una ruta de carpeta, no cortar el listado por un elemento ilegible.
+Para eso está `tests/dobles_com.py`, que imita lo justo del modelo de objetos de
+Outlook —colecciones que empiezan en 1, `GetFirst`/`GetNext`, `PropertyAccessor`—
+para que esas reglas se comprueben en cualquier máquina.
+
+**Esos dobles no son un simulador de Outlook**, y conviene tenerlo claro: si
+Outlook cambia de comportamiento, seguirán tan contentos. Comprueban que nuestras
+reglas hacen lo que creemos, no que Outlook sea como creemos.
+
+Por eso lo otro sigue haciendo falta: ejecutarlo contra un buzón real. Así
+aparecieron cuatro fallos que ningún test de mentira habría encontrado, todos con
+su prueba de regresión ahora:
+
+| Qué pasó | Dónde |
+|---|---|
+| `UnicodeEncodeError` al escribir el ``●`` de "sin leer" en una consola cp1252 | `test_presentacion.py` |
+| Un asunto con `[/]` rompía el detalle: `rich` lo leía como formato | `test_presentacion.py` |
+| Un adjunto llamado `image (2).png` rompía el enlace de Markdown | `test_markdown.py` |
+| `SaveAsFile` fallaba al pasar de 260 caracteres de ruta | `test_nombres.py` |
+
+Los tres últimos son el mismo error escrito tres veces: **texto que viene de
+fuera y acaba interpretándose como sintaxis**. Es el mismo que el filtro DASL
+resuelve en la búsqueda.

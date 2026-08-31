@@ -46,3 +46,10 @@ class ConsultaInvalida(ErrorDeBuzon):
 
 class ErrorDeConfiguracion(ErrorDeBuzon):
     pass
+
+
+class RutaDemasiadoLarga(ErrorDeBuzon):
+    sugerencia = (
+        "Windows corta las rutas en 260 caracteres y la interfaz de Outlook "
+        "no admite más. Guarda en una carpeta más cerca de la raíz."
+    )

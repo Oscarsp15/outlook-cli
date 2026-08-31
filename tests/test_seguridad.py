@@ -19,7 +19,8 @@ from typing import ClassVar
 import pytest
 
 from buzon.adaptadores import outlook_com
-from buzon.adaptadores.outlook_com import _nombre_seguro, _sin_repetir
+from buzon.nombres import nombre_seguro as _nombre_seguro
+from buzon.nombres import sin_repetir as _sin_repetir
 
 
 class TestNombreDeAdjunto:

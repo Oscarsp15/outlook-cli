@@ -120,3 +120,54 @@ class TestAyuda:
                         "adjuntos", "exportar"):
             r = runner.invoke(cli.app, [comando, "--help"])
             assert r.exit_code == 0, f"{comando} --help falla"
+
+
+class TestMarkdown:
+    def test_a_la_salida_estandar(self) -> None:
+        listado = json.loads(runner.invoke(cli.app, ["listar", "--json"]).output)
+        r = runner.invoke(cli.app, ["md", listado[0]["id"][-8:]])
+        assert r.exit_code == 0
+        assert r.output.startswith("---\n")
+        assert "# Solicitud de pase" in r.output
+
+    def test_a_un_archivo(self, tmp_path) -> None:
+        listado = json.loads(runner.invoke(cli.app, ["listar", "--json"]).output)
+        destino = tmp_path / "pase.md"
+        r = runner.invoke(cli.app, ["md", listado[0]["id"][-8:], "-o", str(destino)])
+        assert r.exit_code == 0
+        assert destino.read_text(encoding="utf-8").startswith("---\n")
+
+    def test_a_una_carpeta_le_pone_nombre_solo(self, tmp_path) -> None:
+        listado = json.loads(runner.invoke(cli.app, ["listar", "--json"]).output)
+        r = runner.invoke(cli.app, ["md", listado[0]["id"][-8:], "-o", str(tmp_path)])
+        assert r.exit_code == 0
+        escritos = list(tmp_path.glob("*.md"))
+        assert len(escritos) == 1
+        # La fecha delante: es lo que hace que se ordenen solos.
+        assert escritos[0].name.startswith("2026-08-")
+
+    def test_con_adjuntos_sin_carpeta_es_un_error_claro(self) -> None:
+        listado = json.loads(runner.invoke(cli.app, ["listar", "--json"]).output)
+        r = runner.invoke(cli.app, ["md", listado[0]["id"][-8:], "--con-adjuntos"])
+        assert r.exit_code != 0
+        assert "guardar-en" in r.output
+
+    def test_con_adjuntos_los_guarda_al_lado(self, tmp_path) -> None:
+        # El tercer correo del fixture es el que trae un adjunto.
+        listado = json.loads(runner.invoke(cli.app, ["listar", "--json"]).output)
+        con_adjunto = next(c for c in listado if c["tiene_adjuntos"])
+        r = runner.invoke(
+            cli.app,
+            ["md", con_adjunto["id"][-8:], "-o", str(tmp_path), "--con-adjuntos"],
+        )
+        assert r.exit_code == 0
+        carpetas = [d for d in tmp_path.iterdir() if d.is_dir()]
+        assert len(carpetas) == 1
+        assert (carpetas[0] / "Actividades_AGOSTO_2026.xlsx").exists()
+        # Y el .md tiene que enlazarlo con el nombre que quedó en disco.
+        texto = next(tmp_path.glob("*.md")).read_text(encoding="utf-8")
+        assert "Actividades_AGOSTO_2026.xlsx](<" in texto
+
+    def test_un_identificador_que_no_existe_sale_con_1(self) -> None:
+        r = runner.invoke(cli.app, ["md", "zzzzzzzz"])
+        assert r.exit_code == 1

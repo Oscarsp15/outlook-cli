@@ -35,8 +35,6 @@ como leído**; abrirlo con `Display` sí lo haría, y por eso no se usa.
 from __future__ import annotations
 
 import logging
-import ntpath
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -51,6 +49,7 @@ from ..errores import (
     OutlookNoDisponible,
 )
 from ..modelos import Adjunto, Carpeta, Correo, Cuenta
+from ..nombres import ajustar_a_la_ruta, dentro_de, nombre_seguro, sin_repetir
 
 log = logging.getLogger(__name__)
 
@@ -67,45 +66,6 @@ MAX_ESCANEO = 5000
 Existe para que una consulta sin filtros contra un buzón de años no se quede
 colgada. Cuando se llega al tope se avisa por el log, no se falla en silencio.
 """
-
-_INVALIDOS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-_RESERVADOS = {
-    "CON", "PRN", "AUX", "NUL",
-    *(f"COM{i}" for i in range(1, 10)),
-    *(f"LPT{i}" for i in range(1, 10)),
-}
-
-
-def _nombre_seguro(nombre: str, respaldo: str) -> str:
-    """Convierte el nombre que traía el adjunto en algo que se puede escribir.
-
-    Quien mandó el correo eligió ese nombre, así que se trata como texto hostil:
-    se quita cualquier componente de ruta, los caracteres que Windows no admite y
-    los nombres de dispositivo reservados.
-    """
-    nombre = ntpath.basename(nombre.replace("/", "\\")).strip()
-    nombre = _INVALIDOS.sub("_", nombre)
-    nombre = nombre.strip(". ")
-    if not nombre or set(nombre) <= {"."}:
-        return respaldo
-    tronco = nombre.split(".")[0].upper()
-    if tronco in _RESERVADOS:
-        nombre = "_" + nombre
-    return nombre[:200]
-
-
-def _sin_repetir(destino: Path, nombre: str) -> Path:
-    ruta = destino / nombre
-    if not ruta.exists():
-        return ruta
-    tronco, punto, ext = nombre.rpartition(".")
-    base, sufijo = (tronco, f".{ext}") if punto else (nombre, "")
-    for n in range(2, 1000):
-        candidata = destino / f"{base} ({n}){sufijo}"
-        if not candidata.exists():
-            return candidata
-    raise OSError(f"Demasiados archivos llamados {nombre!r} en {destino}")
-
 
 def _texto(valor: Any) -> str:
     """COM devuelve `None` por cualquier propiedad vacía."""
@@ -299,7 +259,13 @@ class OutlookCOM:
             log.debug("Sin PR_SMTP_ADDRESS; se deja la dirección original")
         return respaldo
 
-    def _a_correo(self, item: Any, carpeta: str, con_cuerpo: bool) -> Correo:
+    def _a_correo(
+        self,
+        item: Any,
+        carpeta: str,
+        con_cuerpo: bool,
+        con_html: bool = False,
+    ) -> Correo:
         """Copia el elemento COM a un `dataclass`, leyendo cada cosa una sola vez."""
         remitente_bruto = _texto(getattr(item, "SenderEmailAddress", ""))
         adjuntos: list[Adjunto] = []
@@ -334,6 +300,10 @@ class OutlookCOM:
             tiene_adjuntos=tiene_adjuntos,
             adjuntos=tuple(adjuntos),
             cuerpo=_texto(item.Body) if con_cuerpo else None,
+            # El HTML pesa bastante más que el texto: solo si se pide.
+            cuerpo_html=_texto(getattr(item, "HTMLBody", "")) or None
+            if con_html
+            else None,
         )
 
     def buscar(
@@ -392,7 +362,12 @@ class OutlookCOM:
                     log.debug("Se omitió un elemento ilegible", exc_info=True)
                 item = items.GetNext()
 
-    def obtener(self, id_correo: str, con_cuerpo: bool = True) -> Correo:
+    def obtener(
+        self,
+        id_correo: str,
+        con_cuerpo: bool = True,
+        con_html: bool = False,
+    ) -> Correo:
         with _com():
             ns = self._namespace()
             try:
@@ -407,7 +382,7 @@ class OutlookCOM:
                 carpeta = _texto(item.Parent.Name)
             except Exception:  # noqa: BLE001
                 carpeta = ""
-            return self._a_correo(item, carpeta, con_cuerpo)
+            return self._a_correo(item, carpeta, con_cuerpo, con_html)
 
     def guardar_adjuntos(
         self,
@@ -432,12 +407,15 @@ class OutlookCOM:
                 if solo is not None and i not in solo:
                     continue
                 adjunto = item.Attachments.Item(i)
-                nombre = _nombre_seguro(_texto(adjunto.FileName), f"adjunto-{i}")
-                ruta = _sin_repetir(destino, nombre)
+                nombre = nombre_seguro(_texto(adjunto.FileName), f"adjunto-{i}")
+                # Recortar antes de buscar hueco: si no, la ruta puede pasarse
+                # del límite de Windows y `SaveAsFile` falla sin explicar nada.
+                nombre = ajustar_a_la_ruta(destino, nombre)
+                ruta = sin_repetir(destino, nombre)
 
                 # Segunda barrera: aunque `_nombre_seguro` ya quitó las rutas, se
                 # comprueba que el destino final siga dentro de la carpeta pedida.
-                if not ruta.resolve().is_relative_to(destino):
+                if not dentro_de(ruta, destino):
                     raise ValueError(
                         f"El adjunto {adjunto.FileName!r} intentaba salirse de {destino}"
                     )

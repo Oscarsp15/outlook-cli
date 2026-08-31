@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import ParamSpec, TypeVar
 
 import typer
 
+from . import markdown
 from . import presentacion as vista
 from .config import Config, cargar
 from .consulta import Campo, Consulta
@@ -209,6 +211,89 @@ def cmd_ver(
     """Abre un correo. No lo marca como leído."""
     item = _ejecutar(lambda: _servicio().obtener(correo, con_cuerpo=not sin_cuerpo))
     vista.como_json(item) if json_ else vista.detalle_del_correo(item)
+
+
+@app.command("md")
+def cmd_md(
+    correo: str = typer.Argument(..., help="Identificador corto o largo."),
+    salida: Path | None = typer.Option(
+        None, "--guardar-en", "-o",
+        help="Archivo .md, o una carpeta para que se le ponga nombre solo.",
+    ),
+    sin_hilo: bool = typer.Option(
+        False, "--sin-hilo", help="Quita la cadena de respuestas de abajo."
+    ),
+    con_adjuntos: bool = typer.Option(
+        False, "--con-adjuntos", help="Guarda también los adjuntos, al lado."
+    ),
+    texto_plano: bool = typer.Option(
+        False, "--texto-plano",
+        help="Usa el cuerpo de texto en vez del HTML (sale peor).",
+    ),
+) -> None:
+    """Exporta un correo a Markdown, con cabecera YAML.
+
+    Sin --guardar-en lo escribe en la salida estándar, así que se puede redirigir
+    o encadenar. Con una carpeta, le pone de nombre la fecha y el asunto, que es
+    lo que hace que se ordenen solos.
+
+        buzon md C70C0000
+        buzon md C70C0000 -o notas/
+        buzon md C70C0000 -o pase.md --sin-hilo --con-adjuntos
+
+    El cuerpo sale del HTML del correo, que conserva negritas, listas y enlaces.
+    La cabecera lleva el identificador, así que el archivo se puede rastrear
+    hasta el correo original.
+    """
+    item = _ejecutar(
+        lambda: _servicio().obtener(correo, con_cuerpo=True, con_html=not texto_plano)
+    )
+
+    if con_adjuntos and salida is None:
+        raise typer.BadParameter(
+            "--con-adjuntos necesita --guardar-en: hay que saber dónde dejarlos."
+        )
+
+    # Los adjuntos se guardan ANTES de armar el Markdown, y no después, porque
+    # en disco pueden acabar con otro nombre: cuatro adjuntos "image.png" se
+    # guardan como "image.png", "image (2).png"… Enlazar el nombre que traía el
+    # correo dejaría tres de cada cuatro enlaces rotos.
+    guardados: list[Path] = []
+    destino_adjuntos: Path | None = None
+    carpeta_relativa: str | None = None
+    if con_adjuntos and item.adjuntos and salida is not None:
+        base = salida.parent if salida.suffix.lower() == ".md" else salida
+        # El nombre va corto a propósito: la carpeta cuelga del destino, y luego
+        # dentro va el nombre del adjunto. Entre las tres cosas es fácil pasarse
+        # de los 260 caracteres que admite Windows.
+        carpeta_relativa = markdown.nombre_de_carpeta_de_adjuntos(item)
+        destino_adjuntos = base / carpeta_relativa
+        guardados = _ejecutar(
+            lambda: _servicio().guardar_adjuntos(correo, destino_adjuntos)
+        )
+
+    texto = markdown.a_markdown(
+        item,
+        html=item.cuerpo_html,
+        sin_hilo=sin_hilo,
+        adjuntos_en=carpeta_relativa,
+        nombres_guardados=[r.name for r in guardados] or None,
+    )
+
+    if salida is None:
+        sys.stdout.write(texto)
+        return
+
+    ruta = (
+        salida
+        if salida.suffix.lower() == ".md"
+        else salida / markdown.nombre_de_archivo(item)
+    )
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text(texto, encoding="utf-8")
+    vista.consola.print(f"[green]escrito[/green] {ruta}")
+    if destino_adjuntos is not None and guardados:
+        vista.guardados_en(guardados, destino_adjuntos)
 
 
 @app.command("adjuntos")

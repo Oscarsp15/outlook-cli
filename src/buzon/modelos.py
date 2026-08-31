@@ -50,6 +50,9 @@ class Correo:
     adjuntos: tuple[Adjunto, ...] = field(default=())
     cuerpo: str | None = None
     """`None` significa "no se pidió", no "está vacío". El cuerpo es caro de traer."""
+    cuerpo_html: str | None = None
+    """El cuerpo original en HTML. Solo se trae si se pide: pesa mucho más que
+    el texto, y únicamente hace falta para exportar a Markdown."""
 
     @property
     def id_corto(self) -> str:

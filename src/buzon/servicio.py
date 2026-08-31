@@ -77,9 +77,16 @@ class Servicio:
         """
         return self._fuente.buscar(consulta, cuenta, carpeta)
 
-    def obtener(self, referencia: str, con_cuerpo: bool = True) -> Correo:
+    def obtener(
+        self,
+        referencia: str,
+        con_cuerpo: bool = True,
+        con_html: bool = False,
+    ) -> Correo:
         """Acepta el identificador largo o el corto de la última búsqueda."""
-        return self._fuente.obtener(self._resolver(referencia), con_cuerpo)
+        return self._fuente.obtener(
+            self._resolver(referencia), con_cuerpo, con_html
+        )
 
     def guardar_adjuntos(
         self,

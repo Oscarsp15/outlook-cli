@@ -50,8 +50,10 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# En los tests los nombres largos y descriptivos valen más que la brevedad.
-"tests/*" = ["E501"]
+# En los tests los nombres largos y descriptivos valen más que la brevedad, y
+# `list(x)[0]` se lee mejor que `next(iter(x))` cuando lo que importa es la
+# aserción, no cuánto cuesta obtener el elemento.
+"tests/*" = ["E501", "RUF015"]
 # `typer.Option(...)` como valor por omisión es la forma de usar Typer: no hay
 # alternativa. Y el objeto que crea es inmutable, así que no tiene el riesgo del
 # argumento mutable compartido que B008 persigue.

@@ -44,7 +44,12 @@ class FuenteDeCorreo(Protocol):
         """
         ...
 
-    def obtener(self, id_correo: str, con_cuerpo: bool = True) -> Correo:
+    def obtener(
+        self,
+        id_correo: str,
+        con_cuerpo: bool = True,
+        con_html: bool = False,
+    ) -> Correo:
         ...
 
     def guardar_adjuntos(
