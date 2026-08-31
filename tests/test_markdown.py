@@ -658,3 +658,70 @@ class TestImagenesQueNoSeEmbeben:
         salida = embeber_imagenes('<p>hola</p><img src="cid:loquesea">', [])
         assert "cid:" not in salida
         assert "hola" in salida
+
+
+class TestTablasQueNoCabenEnMarkdown:
+    """Una celda de Markdown solo admite contenido de línea.
+
+    Ni tablas, ni listas, ni varios párrafos. Es una limitación del formato, y
+    forzarla produce el separador `---|---` en mitad de una línea, columnas
+    vacías por todas partes y el contenido suelto debajo.
+    """
+
+    BORDE = 'style="border:solid windowtext 1.0pt"'
+
+    def test_una_tabla_dentro_de_otra_se_deshace(self) -> None:
+        # Caso real: una fila con [2,2,2,8,1,1,1,1,1,1,2,2,2] columnas, porque
+        # una celda llevaba dentro la lista de campos como otra tabla.
+        html = (
+            f"<table><tr><td {self.BORDE}>Campos</td>"
+            f"<td {self.BORDE}><table><tr><td>uno</td></tr>"
+            "<tr><td>dos</td></tr></table></td></tr>"
+            f"<tr><td {self.BORDE}>a</td><td {self.BORDE}>b</td></tr></table>"
+        )
+        salida = limpiar_html(html)
+        assert "<table" not in salida.lower()
+        assert "Campos" in salida and "uno" in salida and "dos" in salida
+
+    def test_una_lista_dentro_de_una_celda_tambien(self) -> None:
+        html = (
+            f"<table><tr><td {self.BORDE}>Campos</td>"
+            f"<td {self.BORDE}><ul><li>TIPORECAMBIO</li><li>DEUDAEQUIPO</li></ul></td>"
+            f"</tr><tr><td {self.BORDE}>x</td><td {self.BORDE}>y</td></tr></table>"
+        )
+        salida = limpiar_html(html)
+        assert "<table" not in salida.lower()
+        assert "TIPORECAMBIO" in salida
+
+    def test_varios_parrafos_en_una_celda_tambien(self) -> None:
+        html = (
+            f"<table><tr><td {self.BORDE}><p>uno</p><p>dos</p></td>"
+            f"<td {self.BORDE}>x</td></tr>"
+            f"<tr><td {self.BORDE}>a</td><td {self.BORDE}>b</td></tr></table>"
+        )
+        assert "<table" not in limpiar_html(html).lower()
+
+    def test_un_solo_parrafo_por_celda_si_vale(self) -> None:
+        # Word envuelve el texto de cada celda en un <p>: eso es normal y no
+        # debe descalificar la tabla.
+        html = (
+            f"<table><tr><td {self.BORDE}><p>Anexo</p></td>"
+            f"<td {self.BORDE}><p>Antes</p></td></tr>"
+            f"<tr><td {self.BORDE}><p>A2</p></td><td {self.BORDE}><p>x</p></td></tr></table>"
+        )
+        assert "<table" in limpiar_html(html).lower()
+
+    def test_filas_de_anchos_dispares_se_deshacen(self) -> None:
+        # Maquetación con celdas combinadas por todos lados: cuadrarlas a la más
+        # ancha llenaría el archivo de columnas vacías.
+        filas = "".join(
+            f"<tr>{f'<td {self.BORDE}>x</td>' * n}</tr>" for n in (2, 2, 2, 8, 1, 1)
+        )
+        assert "<table" not in limpiar_html(f"<table>{filas}</table>").lower()
+
+    def test_deshacer_la_de_fuera_no_revienta_con_la_de_dentro(self) -> None:
+        # Regresión: al deshacer la tabla externa, la anidada sale del árbol, y
+        # el bucle la volvía a procesar. `unwrap` lanzaba y se perdía el correo
+        # entero con un ValueError.
+        html = "<table><tr><td><table><tr><td>dentro</td></tr></table></td></tr></table>"
+        assert "dentro" in limpiar_html(html)

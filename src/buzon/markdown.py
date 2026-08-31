@@ -299,10 +299,29 @@ def _es_de_maquetacion(tabla: object) -> bool:
     Markdown la deja ilegible, todo apelotonado en una fila. Las tablas de datos
     que escribe la gente en Outlook llevan borde, porque para eso las hacen.
     """
+    # **Una celda de Markdown solo admite contenido de línea.** Ni tablas, ni
+    # listas, ni varios párrafos: eso es una limitación del formato, no una
+    # manía. `html2text` lo intenta igual y saca el separador `---|---` en mitad
+    # de una línea, con columnas vacías por todas partes y la lista suelta
+    # debajo. Deshacer la tabla deja el contenido entero y legible, que es lo
+    # que se quería ver.
+    for celda in tabla.find_all(["td", "th"]):  # type: ignore[attr-defined]
+        if celda.find(["table", "ul", "ol"]):
+            return True
+        if len(celda.find_all(["p", "div"])) > 1:
+            return True
+
     filas = tabla.find_all("tr")  # type: ignore[attr-defined]
-    anchos = {len(f.find_all(["td", "th"])) for f in filas}
+    anchos = [len(f.find_all(["td", "th"])) for f in filas]
     if not anchos or max(anchos) <= 1:
         return True
+
+    # Filas de anchos muy dispares tampoco son una tabla: es maquetación con
+    # celdas combinadas por todos lados. Cuadrarlas a la más ancha llenaría el
+    # archivo de columnas vacías.
+    if max(anchos) > 2 * (sorted(anchos)[len(anchos) // 2] or 1):
+        return True
+    anchos = list(set(anchos))
 
     con_borde = str(tabla.get("border", "0")).strip() not in ("", "0") or any(  # type: ignore[attr-defined]
         "solid" in str(celda.get("style", "")).lower()
@@ -354,6 +373,11 @@ def limpiar_html(html: str) -> str:
     # imagen es justo lo que delata a la firma, y si se quita primero ya no hay
     # nada que mirar.
     for tabla in sopa.find_all("table"):
+        # Deshacer una tabla se lleva por delante las que tenga dentro, así que
+        # cuando el bucle llega a una anidada puede que ya no esté en el árbol.
+        # Sin esta comprobación, `unwrap` lanza y se pierde el correo entero.
+        if tabla.parent is None:
+            continue
         if _es_de_maquetacion(tabla):
             for etiqueta in tabla.find_all(["table", "tbody", "thead", "tr", "td", "th"]):
                 etiqueta.unwrap()

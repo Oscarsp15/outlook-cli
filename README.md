@@ -164,10 +164,15 @@ escrito en Word trae, todo a la vez:
 | el logo de la firma | pegado al nombre, partiendo la línea |
 | **cada línea como un `<p>` de margen cero** | **una línea en blanco entre cada una** |
 | una negrita que cruza un párrafo | asteriscos sueltos, visibles |
+| **una tabla dentro de otra** | `---\|---` en mitad de una línea y columnas vacías |
+| una lista dentro de una celda | la lista suelta y la tabla partida |
 
 Las tablas **de datos** se respetan y se cuadran para que ningún visor pierda
-columnas. Lo que se deshace son las de maquetación: las de una sola columna
-—cajas con borde— y las que llevan el logo dentro, que son firmas.
+columnas. Se deshacen las demás, y el criterio de fondo es uno solo: **una celda
+de Markdown solo admite contenido de línea**. Así que se convierte en texto
+normal toda tabla que lleve dentro otra tabla, una lista, o varios párrafos en
+una celda — además de las de maquetación: una sola columna, el logo dentro, o
+filas de anchos muy dispares.
 
 El de los párrafos es el que más se nota. Word escribe **cada línea como un
 `<p>` con el margen a cero**: en Outlook se ven seguidas, pero un conversor las
