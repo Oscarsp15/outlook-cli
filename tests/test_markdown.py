@@ -12,9 +12,13 @@ from datetime import datetime
 import pytest
 
 from buzon.markdown import (
+    NBSP,
     a_markdown,
+    arreglar_enfasis,
     cortar_el_hilo,
     cuerpo_a_markdown,
+    embeber_imagenes,
+    limpiar_html,
     nombre_de_archivo,
 )
 from buzon.modelos import Adjunto, Correo
@@ -255,3 +259,139 @@ class TestDocumentoEntero:
         # El asunto del título tiene que ser el del correo, sin adornos.
         correo = replace(hacer(), asunto="Prueba de ida y vuelta")
         assert "# Prueba de ida y vuelta" in a_markdown(correo)
+
+
+class TestEnfasis:
+    """`**texto  **` no sale en negrita: lo notó el usuario mirando un export.
+
+    CommonMark pide que el marcador de cierre venga pegado a un carácter que no
+    sea espacio. Word deja el espacio dentro del `<b>` continuamente.
+    """
+
+    @pytest.mark.parametrize(
+        "entrada,esperado",
+        [
+            ("**Gustavo Palacios V.  **", "**Gustavo Palacios V.**  "),
+            ("**  Gustavo**", "  **Gustavo**"),
+            ("**  Gustavo  **", "  **Gustavo**  "),
+            ("_cursiva _ suelta", "_cursiva_  suelta"),
+        ],
+    )
+    def test_el_espacio_se_saca_afuera(self, entrada: str, esperado: str) -> None:
+        assert arreglar_enfasis(entrada) == esperado
+
+    @pytest.mark.parametrize(
+        "sano",
+        [
+            "**Gustavo**",
+            "**a** y **b**",
+            "**uno**, **dos** y **tres**",
+            "**_Estimados operadores._**",
+            "**Servidor :** 10.145.15.39",
+            "sin nada que tocar",
+        ],
+    )
+    def test_lo_que_ya_estaba_bien_no_se_toca(self, sano: str) -> None:
+        # Regresión: con una sola regla para todos los marcadores, `**a** y **b**`
+        # emparejaba el cierre de la primera con la apertura de la segunda.
+        assert arreglar_enfasis(sano) == sano
+
+    def test_los_guiones_bajos_de_una_ruta_no_son_cursiva(self) -> None:
+        ruta = r"ruta C:\mi_archivo_raro.txt"
+        assert arreglar_enfasis(ruta) == ruta
+
+    def test_una_negrita_vacia_se_quita(self) -> None:
+        # `<b> </b>` acaba como `** **`.
+        assert arreglar_enfasis("a ** ** b") == "a   b"
+
+    def test_pero_no_se_come_un_cierre_bueno(self) -> None:
+        # Regresión: con `*` entre las alternativas de la regla de vacíos, el
+        # `**` final de una negrita buena se leía como dos sueltos y desaparecía.
+        assert arreglar_enfasis("**Gustavo P.**  ").startswith("**Gustavo P.**")
+
+
+class TestLimpiezaDeHtml:
+    def test_los_espacios_duros_pasan_a_espacios(self) -> None:
+        salida = limpiar_html("<p>Buen&nbsp;d\u00eda</p>")
+        assert "&nbsp;" not in salida and NBSP not in salida
+
+    def test_los_de_ancho_cero_desaparecen(self) -> None:
+        salida = limpiar_html("<p>a\u200bb\ufeffc</p>")
+        assert "\u200b" not in salida and "\ufeff" not in salida
+
+    def test_una_tabla_de_una_columna_se_deshace(self) -> None:
+        # Es una caja de maquetación, no datos: como tabla saldría "|  |".
+        html = "<table><tr><td><b>ORIGEN</b></td></tr><tr><td>servidor</td></tr></table>"
+        salida = limpiar_html(html)
+        assert "<table" not in salida.lower()
+        assert "ORIGEN" in salida and "servidor" in salida
+
+    def test_una_tabla_de_verdad_se_respeta(self) -> None:
+        html = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
+        assert "<table" in limpiar_html(html).lower()
+
+    def test_el_resultado_sigue_siendo_html(self) -> None:
+        assert "<p>" in limpiar_html("<p>hola</p>")
+
+
+class TestImagenesEmbebidas:
+    def _imagen(self, cid: str = "img001@01D") -> tuple[Adjunto, bytes]:
+        return (Adjunto("captura.png", 1024, 1, cid), b"\x89PNG\r\n\x1a\n")
+
+    def test_el_cid_se_sustituye_por_el_contenido(self) -> None:
+        html = '<p>Mira: <img src="cid:img001@01D"></p>'
+        salida = embeber_imagenes(html, [self._imagen()])
+        assert "cid:" not in salida
+        assert "data:image/png;base64," in salida
+
+    def test_tambien_si_el_cid_viene_entre_angulos(self) -> None:
+        html = '<img src="cid:&lt;img001@01D&gt;">'
+        assert "data:image/png;base64," in embeber_imagenes(html, [self._imagen()])
+
+    def test_un_adjunto_que_no_es_imagen_no_se_embebe(self) -> None:
+        pdf = (Adjunto("informe.pdf", 2048, 1, "doc@01D"), b"%PDF")
+        html = '<img src="cid:doc@01D">'
+        assert "data:" not in embeber_imagenes(html, [pdf])
+
+    def test_un_adjunto_suelto_sin_cid_no_toca_el_cuerpo(self) -> None:
+        suelto = (Adjunto("foto.png", 1024, 1), b"\x89PNG")
+        html = "<p>sin imágenes</p>"
+        assert embeber_imagenes(html, [suelto]) == html
+
+    def test_la_imagen_queda_dentro_del_markdown(self) -> None:
+        correo = hacer(tiene_adjuntos=True,
+                       adjuntos=(Adjunto("captura.png", 1024, 1, "img001@01D"),))
+        salida = a_markdown(
+            correo,
+            html='<p>Mira: <img src="cid:img001@01D"></p>',
+            imagenes=[self._imagen()],
+        )
+        assert "data:image/png;base64," in salida
+
+    def test_y_no_se_repite_en_la_lista_de_adjuntos(self) -> None:
+        # Ya sale en el cuerpo, en su sitio: listarla otra vez es ruido.
+        correo = hacer(tiene_adjuntos=True,
+                       adjuntos=(Adjunto("captura.png", 1024, 1, "img001@01D"),))
+        salida = a_markdown(
+            correo,
+            html='<img src="cid:img001@01D">',
+            imagenes=[self._imagen()],
+        )
+        assert "## Adjuntos" not in salida
+
+
+class TestCopia:
+    def test_la_copia_sale_en_la_cabecera(self) -> None:
+        correo = hacer(copia=("BI Financiera Contoso", "Álvaro Sotelo"))
+        datos = cabecera(a_markdown(correo))
+        assert "BI Financiera Contoso" in datos["copia"]
+        assert "Álvaro Sotelo" in datos["copia"]
+
+    def test_sin_copia_no_aparece_el_campo(self) -> None:
+        assert "copia" not in cabecera(a_markdown(hacer()))
+
+    def test_para_y_copia_son_campos_distintos(self) -> None:
+        correo = hacer(destinatarios=("a@contoso.com.pe",), copia=("b@contoso.com.pe",))
+        datos = cabecera(a_markdown(correo))
+        assert "a@contoso.com.pe" in datos["para"] and "a@contoso.com.pe" not in datos["copia"]
+        assert "b@contoso.com.pe" in datos["copia"] and "b@contoso.com.pe" not in datos["para"]

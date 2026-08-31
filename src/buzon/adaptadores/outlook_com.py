@@ -59,6 +59,8 @@ OL_MAIL = 43
 OL_CARPETA_ENTRADA = 6
 
 PR_SMTP_ADDRESS = "http://schemas.microsoft.com/mapi/proptag/0x39FE001E"
+PR_ATTACH_CONTENT_ID = "http://schemas.microsoft.com/mapi/proptag/0x3712001F"
+"""El `cid:` con el que el cuerpo HTML referencia una imagen pegada dentro."""
 
 MAX_ESCANEO = 5000
 """Tope duro de correos a examinar en una búsqueda.
@@ -66,6 +68,23 @@ MAX_ESCANEO = 5000
 Existe para que una consulta sin filtros contra un buzón de años no se quede
 colgada. Cuando se llega al tope se avisa por el log, no se falla en silencio.
 """
+
+def _content_id(adjunto: Any) -> str:
+    """El `cid:` de una imagen pegada en el cuerpo. Vacío si es un archivo aparte."""
+    try:
+        return str(adjunto.PropertyAccessor.GetProperty(PR_ATTACH_CONTENT_ID) or "")
+    except Exception:  # noqa: BLE001 - los adjuntos normales no la tienen
+        return ""
+
+
+def _lista_de_personas(item: Any, campo: str) -> tuple[str, ...]:
+    """Parte "Para" o "CC", que llegan como un texto con punto y coma."""
+    try:
+        crudo = _texto(getattr(item, campo, ""))
+    except Exception:  # noqa: BLE001
+        return ()
+    return tuple(t.strip() for t in crudo.split(";") if t.strip())
+
 
 def _texto(valor: Any) -> str:
     """COM devuelve `None` por cualquier propiedad vacía."""
@@ -276,17 +295,18 @@ class OutlookCOM:
             for i in range(1, total + 1):
                 a = item.Attachments.Item(i)
                 adjuntos.append(
-                    Adjunto(nombre=_texto(a.FileName), tamano=int(a.Size or 0), indice=i)
+                    Adjunto(
+                        nombre=_texto(a.FileName),
+                        tamano=int(a.Size or 0),
+                        indice=i,
+                        content_id=_content_id(a),
+                    )
                 )
         except Exception:  # noqa: BLE001
             log.debug("No se pudieron leer los adjuntos", exc_info=True)
 
-        destinatarios: tuple[str, ...] = ()
-        try:
-            crudo = _texto(item.To)
-            destinatarios = tuple(t.strip() for t in crudo.split(";") if t.strip())
-        except Exception:  # noqa: BLE001
-            pass
+        destinatarios = _lista_de_personas(item, "To")
+        copia = _lista_de_personas(item, "CC")
 
         return Correo(
             id=_texto(item.EntryID),
@@ -294,6 +314,7 @@ class OutlookCOM:
             remitente=self._smtp_del_remitente(item, remitente_bruto),
             remitente_nombre=_texto(getattr(item, "SenderName", "")),
             destinatarios=destinatarios,
+            copia=copia,
             recibido=_fecha(getattr(item, "ReceivedTime", None)),
             leido=not bool(getattr(item, "UnRead", False)),
             carpeta=carpeta,
@@ -423,3 +444,60 @@ class OutlookCOM:
                 adjunto.SaveAsFile(str(ruta))
                 guardados.append(ruta)
             return guardados
+
+    def leer_adjuntos(
+        self,
+        id_correo: str,
+        solo: tuple[int, ...] | None = None,
+        max_bytes: int = 0,
+    ) -> list[tuple[Adjunto, bytes]]:
+        """Devuelve el contenido de los adjuntos, no solo sus nombres.
+
+        Hace falta para **embeber** las imágenes en el Markdown en vez de
+        enlazarlas: el archivo queda entero y se puede mover de sitio sin que se
+        rompa nada.
+
+        La interfaz COM no da acceso directo a los bytes de un adjunto —
+        `PR_ATTACH_DATA_BIN` falla con los grandes—, así que se escribe a un
+        archivo temporal, se lee y se borra. Es un rodeo, pero es el único camino
+        que funciona siempre.
+
+        `max_bytes` a 0 significa sin tope; si se pasa, los adjuntos más grandes
+        se omiten en vez de inflar el archivo.
+        """
+        import tempfile
+
+        with _com():
+            ns = self._namespace()
+            try:
+                item = ns.GetItemFromID(id_correo)
+            except Exception as exc:
+                raise CorreoNoEncontrado(
+                    f"No hay ningún correo con el identificador {id_correo[-12:]!r}."
+                ) from exc
+
+            salida: list[tuple[Adjunto, bytes]] = []
+            with tempfile.TemporaryDirectory(prefix="buzon-") as temporal:
+                carpeta = Path(temporal)
+                for i in range(1, item.Attachments.Count + 1):
+                    if solo is not None and i not in solo:
+                        continue
+                    com = item.Attachments.Item(i)
+                    adjunto = Adjunto(
+                        nombre=_texto(com.FileName),
+                        tamano=int(com.Size or 0),
+                        indice=i,
+                        content_id=_content_id(com),
+                    )
+                    if max_bytes and adjunto.tamano > max_bytes:
+                        log.debug("Se omite %s: pesa más del tope", adjunto.nombre)
+                        continue
+                    # El nombre aquí da igual —la carpeta se borra al salir— pero
+                    # se sanea igual: es un nombre que eligió quien mandó el correo.
+                    ruta = carpeta / nombre_seguro(adjunto.nombre, f"adjunto-{i}")
+                    try:
+                        com.SaveAsFile(str(ruta))
+                        salida.append((adjunto, ruta.read_bytes()))
+                    except Exception:  # noqa: BLE001 - un adjunto ilegible no corta el resto
+                        log.debug("No se pudo leer %s", adjunto.nombre, exc_info=True)
+            return salida

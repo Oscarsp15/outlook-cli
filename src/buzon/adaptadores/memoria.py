@@ -10,13 +10,14 @@ Existe para dos cosas:
 """
 from __future__ import annotations
 
+import base64
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
 from ..consulta import Consulta, coincide
 from ..errores import CorreoNoEncontrado
-from ..modelos import Carpeta, Correo, Cuenta
+from ..modelos import Adjunto, Carpeta, Correo, Cuenta
 
 
 class BuzonEnMemoria:
@@ -105,3 +106,24 @@ class BuzonEnMemoria:
             ruta.write_bytes(b"")
             guardados.append(ruta)
         return guardados
+
+    def leer_adjuntos(
+        self,
+        id_correo: str,
+        solo: tuple[int, ...] | None = None,
+        max_bytes: int = 0,
+    ) -> list[tuple[Adjunto, bytes]]:
+        correo = self.obtener(id_correo, con_cuerpo=False)
+        salida = []
+        for adjunto in correo.adjuntos:
+            if solo is not None and adjunto.indice not in solo:
+                continue
+            if max_bytes and adjunto.tamano > max_bytes:
+                continue
+            # Un PNG de 1x1 transparente: lo mínimo que un visor acepta como imagen.
+            datos = base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNkYAAAAAYAAj"
+                "CB0C8AAAAASUVORK5CYII="
+            ) if adjunto.es_imagen else b"contenido de mentira"
+            salida.append((adjunto, datos))
+        return salida

@@ -6,6 +6,7 @@ permite probar todo lo demás sin Outlook delante.
 """
 from __future__ import annotations
 
+import mimetypes
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -33,6 +34,27 @@ class Adjunto:
     tamano: int
     indice: int
     """Posición dentro del correo, empezando en 1 (así los numera Outlook)."""
+    content_id: str = ""
+    """El identificador con el que el cuerpo HTML lo referencia (``cid:...``).
+
+    Lo tienen las imágenes pegadas dentro del mensaje, no los archivos que
+    alguien adjuntó a mano. Es lo que permite volver a ponerlas en su sitio
+    al exportar."""
+
+    @property
+    def es_imagen(self) -> bool:
+        tipo, _ = mimetypes.guess_type(self.nombre)
+        return bool(tipo and tipo.startswith("image/"))
+
+    @property
+    def tipo_mime(self) -> str:
+        tipo, _ = mimetypes.guess_type(self.nombre)
+        return tipo or "application/octet-stream"
+
+    @property
+    def incrustada(self) -> bool:
+        """Si el cuerpo la referencia, o si es un archivo aparte."""
+        return bool(self.content_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +69,13 @@ class Correo:
     leido: bool
     carpeta: str
     tiene_adjuntos: bool
+    copia: tuple[str, ...] = field(default=())
+    """Quién va en copia. Se separa de `destinatarios` porque no es lo mismo:
+    a quien va dirigido el correo y a quien se le pone en copia son papeles
+    distintos, y al archivar importa la diferencia.
+
+    Va con valor por omisión y después de los campos obligatorios porque en un
+    `dataclass` no puede ir uno con valor por omisión delante de uno sin él."""
     adjuntos: tuple[Adjunto, ...] = field(default=())
     cuerpo: str | None = None
     """`None` significa "no se pidió", no "está vacío". El cuerpo es caro de traer."""

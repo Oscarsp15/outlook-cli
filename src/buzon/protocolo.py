@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from .consulta import Consulta
-from .modelos import Carpeta, Correo, Cuenta
+from .modelos import Adjunto, Carpeta, Correo, Cuenta
 
 
 @runtime_checkable
@@ -58,4 +58,16 @@ class FuenteDeCorreo(Protocol):
         destino: Path,
         solo: tuple[int, ...] | None = None,
     ) -> list[Path]:
+        ...
+
+    def leer_adjuntos(
+        self,
+        id_correo: str,
+        solo: tuple[int, ...] | None = None,
+        max_bytes: int = 0,
+    ) -> list[tuple[Adjunto, bytes]]:
+        """El contenido de los adjuntos, para poder embeberlos en vez de enlazarlos.
+
+        Sigue siendo solo lectura: leer un adjunto no toca el correo.
+        """
         ...

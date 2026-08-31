@@ -21,12 +21,90 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from .modelos import Correo
+from .modelos import Adjunto, Correo
 
 SEPARADOR_HILO = re.compile(
     r"^\s*(?:-{3,}\s*)?(?:De|From|Enviado el|Sent):\s",
     re.MULTILINE,
 )
+
+
+# Espacios que no se ven pero ocupan: los mete Word al pegar en un correo, y sin
+# quitarlos el Markdown sale lleno de sangrías fantasma y líneas que parecen
+# vacías y no lo están.
+NBSP = chr(0xA0)
+"""El espacio duro. Se escribe por su código y no literal: en el archivo se
+vería igual que un espacio normal y nadie entendería la línea."""
+
+ANCHO_CERO = dict.fromkeys(
+    [0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF],  # zwsp, zwnj, zwj, word-joiner, bom
+    None,
+)
+
+
+def limpiar_html(html: str) -> str:
+    """Quita del HTML lo que ensucia la conversión, antes de convertirlo.
+
+    Dos cosas, y las dos vienen de que el correo se escribió en Word o en Outlook:
+
+    **Los espacios duros.** Un correo normal trae cientos de ``&nbsp;``. El
+    conversor los respeta al pie de la letra, y el resultado son párrafos
+    sangrados a lo loco y líneas que parecen en blanco pero llevan un espacio.
+
+    **Las tablas de maquetación.** Una tabla de una sola columna no son datos:
+    es una caja con borde. Convertirla a tabla de Markdown produce un ``|  |``
+    que no dice nada, así que se deshace y su contenido queda como texto normal.
+    Las tablas de verdad, con varias columnas, se dejan en paz.
+    """
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        # Sin bs4 se limpian igual los espacios, que es la mitad del problema.
+        return html.replace("&nbsp;", " ").replace(NBSP, " ").translate(ANCHO_CERO)
+
+    sopa = BeautifulSoup(html, "lxml")
+    for tabla in sopa.find_all("table"):
+        anchos = {len(fila.find_all(["td", "th"])) for fila in tabla.find_all("tr")}
+        if not anchos or max(anchos) <= 1:
+            for etiqueta in tabla.find_all(["table", "tbody", "thead", "tr", "td", "th"]):
+                etiqueta.unwrap()
+            tabla.unwrap()
+
+    texto = str(sopa)
+    texto = texto.replace("&nbsp;", " ").replace(NBSP, " ")
+    return texto.translate(ANCHO_CERO)
+
+
+def _tipo_de_imagen(nombre: str) -> str:
+    import mimetypes
+
+    tipo, _ = mimetypes.guess_type(nombre)
+    return tipo or "image/png"
+
+
+def embeber_imagenes(html: str, adjuntos: list[tuple[Adjunto, bytes]]) -> str:
+    """Mete las imágenes dentro del propio HTML, como ``data:`` en base64.
+
+    El cuerpo referencia las imágenes pegadas con ``src="cid:algo"``, que solo
+    significa algo dentro del correo. Al sustituirlas por su contenido, el
+    Markdown **queda entero**: se puede mover de carpeta, mandar por otro lado o
+    guardar en un repositorio, y las imágenes siguen ahí.
+
+    El precio es el tamaño: base64 ocupa un tercio más que el archivo original.
+    Por eso quien llama decide el tope.
+    """
+    import base64
+
+    for adjunto, datos in adjuntos:
+        if not adjunto.es_imagen or not adjunto.content_id:
+            continue
+        codificada = base64.b64encode(datos).decode("ascii")
+        uri = f"data:{_tipo_de_imagen(adjunto.nombre)};base64,{codificada}"
+        # El `cid:` puede venir con o sin los <> que lleva en la cabecera MIME.
+        cid = adjunto.content_id.strip("<>")
+        for forma in (f"cid:{cid}", f"cid:&lt;{cid}&gt;"):
+            html = html.replace(forma, uri)
+    return html
 
 
 def _yaml(valor: str) -> str:
@@ -55,7 +133,7 @@ def _enlace(texto: str, destino: str) -> str:
     return f"[{visible}](<{destino}>)"
 
 
-def _de_html(html: str) -> str | None:
+def _de_html(html: str, con_imagenes: bool = False) -> str | None:
     """Convierte el HTML del correo a Markdown, si hay con qué.
 
     `html2text` es opcional: sin él se usa el texto plano, que sale peor pero
@@ -69,7 +147,10 @@ def _de_html(html: str) -> str | None:
 
     conversor = html2text.HTML2Text()
     conversor.body_width = 0          # sin recortar líneas: lo hará quien lo lea
-    conversor.ignore_images = True    # píxeles de rastreo y logos de firma
+    # Solo se conservan si se embebieron: si no, quedarían enlaces `cid:` que
+    # no apuntan a ninguna parte, más los píxeles de rastreo y los logos de
+    # firma, que son ruido.
+    conversor.ignore_images = not con_imagenes
     conversor.ignore_emphasis = False
     conversor.protect_links = True
     conversor.unicode_snob = True     # conservar tildes y comillas tipográficas
@@ -77,7 +158,67 @@ def _de_html(html: str) -> str | None:
     # `html2text` deja líneas con solo espacios donde el correo tenía <br>: se
     # quedan como renglones fantasma en el archivo.
     salida = re.sub(r"^[ \t]+$", "", salida, flags=re.MULTILINE)
+    salida = re.sub(r"[ \t]{2,}", " ", salida)
+    salida = arreglar_enfasis(salida)
     return re.sub(r"\n{3,}", "\n\n", salida).strip()
+
+
+# `**texto  **` NO sale en negrita: CommonMark pide que el `**` de cierre venga
+# pegado a algo que no sea un espacio.
+#
+# Hay una regla por marcador, y no una sola con alternativas, por un motivo
+# concreto: con una sola, en `a ** ** b` el motor emparejaba el `*` suelto de
+# cada lado y tomaba `* *` como si fuera el texto. Cada regla exige ahora que el
+# contenido **no lleve dentro su propio marcador**, y eso lo cierra.
+#
+# Las miradas de alrededor tampoco son adorno: sin ellas, en `**a** y **b**` el
+# cierre de la primera negrita se toma como apertura de la siguiente y el
+# resultado sale peor que la entrada.
+_ENFASIS = [
+    # Los dobles van primero: si no, el `**` se leeria como dos sueltos.
+    re.compile(
+        r"(?<![\w*])(\*\*)([ \t]*)([^\s*][^\n]*?[^\s*]|[^\s*])([ \t]*)\*\*(?![\w*])"
+    ),
+    re.compile(
+        r"(?<![\w_])(__)([ \t]*)([^\s_][^\n]*?[^\s_]|[^\s_])([ \t]*)__(?![\w_])"
+    ),
+    re.compile(
+        r"(?<![\w*])(\*)([ \t]*)([^\s*][^\n*]*?[^\s*]|[^\s*])([ \t]*)\*(?![\w*])"
+    ),
+    re.compile(
+        r"(?<![\w_])(_)([ \t]*)([^\s_][^\n_]*?[^\s_]|[^\s_])([ \t]*)_(?![\w_])"
+    ),
+]
+
+# Un `<b> </b>` del correo acaba como `** **`: ni sale en negrita ni dice nada.
+#
+# Solo los dobles, y esto costó un fallo: con `\*` entre las alternativas, el
+# `**` de cierre de una negrita buena se leía como `*` + `*` con nada en medio,
+# y se lo llevaba por delante. `**Gustavo P.**` acababa en `**Gustavo P.`.
+_ENFASIS_VACIO = re.compile(r"(?<![\w*_])(\*\*|__)[ \t]+\1(?![\w*_])")
+
+
+def arreglar_enfasis(texto: str) -> str:
+    """Saca fuera los espacios que quedan dentro de una negrita o cursiva.
+
+    Un correo escrito en Word deja a menudo el espacio dentro del `<b>`, y al
+    convertirlo sale ``**Gustavo Palacios V.  **``. Eso **no se ve en negrita**:
+    el `**` de cierre tiene que ir pegado a un carácter que no sea espacio. Se
+    mueve el espacio afuera, que es donde no estorba:
+
+        **Gustavo Palacios V.  **   ->   **Gustavo Palacios V.**
+
+    Es el mismo tipo de problema que los enlaces con paréntesis: algo que se
+    escribió pensando en cómo se ve, no en cómo se interpreta.
+    """
+    for regla in _ENFASIS:
+        texto = regla.sub(
+            lambda m: f"{m.group(2)}{m.group(1)}{m.group(3)}{m.group(1)}{m.group(4)}",
+            texto,
+        )
+    # Y se tiran las negritas sin nada dentro: un `<b> </b>` del correo original
+    # acaba como `** **`, que no se ve en negrita ni dice nada.
+    return _ENFASIS_VACIO.sub(" ", texto)
 
 
 def _de_texto(texto: str) -> str:
@@ -110,10 +251,21 @@ def _de_texto(texto: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", salida).strip()
 
 
-def cuerpo_a_markdown(correo: Correo, html: str | None = None) -> str:
-    """El cuerpo del correo como Markdown. Prefiere el HTML si lo hay."""
+def cuerpo_a_markdown(
+    correo: Correo,
+    html: str | None = None,
+    imagenes: list[tuple[Adjunto, bytes]] | None = None,
+) -> str:
+    """El cuerpo del correo como Markdown. Prefiere el HTML si lo hay.
+
+    Si se le pasan `imagenes`, las que el cuerpo referencia con ``cid:`` se
+    sustituyen por su contenido y quedan dentro del archivo.
+    """
     if html:
-        convertido = _de_html(html)
+        limpio = limpiar_html(html)
+        if imagenes:
+            limpio = embeber_imagenes(limpio, imagenes)
+        convertido = _de_html(limpio, con_imagenes=bool(imagenes))
         if convertido:
             return convertido
     return _de_texto(correo.cuerpo or "")
@@ -137,9 +289,10 @@ def a_markdown(
     sin_hilo: bool = False,
     adjuntos_en: str | None = None,
     nombres_guardados: list[str] | None = None,
+    imagenes: list[tuple[Adjunto, bytes]] | None = None,
 ) -> str:
     """El correo entero como un documento Markdown con cabecera YAML."""
-    cuerpo = cuerpo_a_markdown(correo, html)
+    cuerpo = cuerpo_a_markdown(correo, html, imagenes)
     if sin_hilo:
         cuerpo = cortar_el_hilo(cuerpo)
 
@@ -152,6 +305,9 @@ def a_markdown(
     if correo.destinatarios:
         destinos = ", ".join(_yaml(d) for d in correo.destinatarios)
         cabecera.append(f"para: [{destinos}]")
+    if correo.copia:
+        copiados = ", ".join(_yaml(d) for d in correo.copia)
+        cabecera.append(f"copia: [{copiados}]")
     if correo.recibido:
         cabecera.append(f"fecha: {correo.recibido.isoformat(timespec='seconds')}")
     cabecera.append(f"carpeta: {_yaml(correo.carpeta)}")
@@ -166,10 +322,12 @@ def a_markdown(
 
     partes = ["\n".join(cabecera), "", f"# {correo.asunto or '(sin asunto)'}", ""]
 
-    if correo.adjuntos:
+    incrustadas = {a.nombre for a, _ in (imagenes or []) if a.content_id}
+    sueltos = [a for a in correo.adjuntos if a.nombre not in incrustadas]
+    if sueltos:
         partes.append("## Adjuntos")
         partes.append("")
-        for i, adjunto in enumerate(correo.adjuntos):
+        for i, adjunto in enumerate(sueltos):
             kb = f"{adjunto.tamano / 1024:,.0f} KB"
             # En disco puede llamarse distinto: cuatro adjuntos "image.png" se
             # guardan como "image.png", "image (2).png"... Si se enlazara el

@@ -116,6 +116,7 @@ buzon md C70C0000                                  # a la salida estándar
 buzon md C70C0000 -o notas/                        # con nombre automático
 buzon md C70C0000 -o pase.md --sin-hilo            # sin la cadena de respuestas
 buzon md C70C0000 -o notas/ --con-adjuntos         # y los adjuntos al lado
+buzon md C70C0000 --sin-imagenes                   # sin embeber, más ligero
 ```
 
 El archivo lleva una cabecera YAML con el remitente, la fecha, los adjuntos y
@@ -128,6 +129,7 @@ asunto: "RE: ASIGNACIÓN DE CARTERAS: AGO '26 | CORTE: AGO '26"
 de: "Operador Procesos"
 correo_de: "operadorprocesos@contoso.com.pe"
 para: ["Gustavo Palacios Vega", "Rolando Antonio Zegarra Pinto"]
+copia: ["BI Financiera Contoso", "Álvaro Sotelo"]
 fecha: 2026-08-30T18:41:37
 carpeta: "Bandeja de entrada"
 adjuntos: ["Outlook-j3e5tx3i.png", "image.png"]
@@ -141,6 +143,18 @@ grande: el texto plano trae los saltos de línea metidos cada 76 caracteres, y a
 pasarlo a Markdown cada trozo queda como un párrafo suelto. Del HTML se conservan
 las negritas, las listas y los enlaces. Con `--texto-plano` se fuerza el otro
 camino, que aun así junta los párrafos lo mejor que puede.
+
+**Las imágenes van dentro del archivo**, no enlazadas: las que el correo lleva
+pegadas se meten como `data:` en base64 y quedan en el sitio exacto donde
+estaban. Así el `.md` se puede mover de carpeta, mandar por otro lado o guardar
+en un repositorio sin que se rompa nada. El precio es el tamaño —base64 ocupa un
+tercio más—, así que hay `--max-imagen` (2 MB por omisión) y `--sin-imagenes`.
+
+**El HTML se limpia antes de convertirlo**, y esto se nota mucho. Un correo
+escrito en Word trae cientos de espacios duros (`&nbsp;`) y caracteres de ancho
+cero: sin quitarlos, el Markdown sale con sangrías fantasma y líneas que parecen
+vacías. También se deshacen las tablas de una sola columna, que no son datos sino
+cajas con borde; las tablas de verdad se respetan.
 
 `--sin-hilo` corta por la primera cabecera de mensaje citado (`De:`, `From:`…).
 Es una heurística y por eso hay que pedirla.
@@ -305,8 +319,10 @@ su prueba de regresión ahora:
 | `UnicodeEncodeError` al escribir el ``●`` de "sin leer" en una consola cp1252 | `test_presentacion.py` |
 | Un asunto con `[/]` rompía el detalle: `rich` lo leía como formato | `test_presentacion.py` |
 | Un adjunto llamado `image (2).png` rompía el enlace de Markdown | `test_markdown.py` |
+| `**texto  **` no salía en negrita: el cierre pide un carácter pegado | `test_markdown.py` |
 | `SaveAsFile` fallaba al pasar de 260 caracteres de ruta | `test_nombres.py` |
 
-Los tres últimos son el mismo error escrito tres veces: **texto que viene de
-fuera y acaba interpretándose como sintaxis**. Es el mismo que el filtro DASL
-resuelve en la búsqueda.
+Los tres del medio son el mismo error escrito tres veces: **texto que viene de
+fuera y acaba interpretándose como sintaxis**, o al revés, texto que se escribió
+para verse y no se interpreta. Es el mismo que el filtro DASL resuelve en la
+búsqueda, y conviene tenerlo presente al tocar cualquier salida de este programa.

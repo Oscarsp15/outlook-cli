@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .consulta import Consulta
 from .errores import CorreoNoEncontrado
-from .modelos import Carpeta, Correo, Cuenta
+from .modelos import Adjunto, Carpeta, Correo, Cuenta
 from .protocolo import FuenteDeCorreo
 
 log = logging.getLogger(__name__)
@@ -95,6 +95,14 @@ class Servicio:
         solo: tuple[int, ...] | None = None,
     ) -> list[Path]:
         return self._fuente.guardar_adjuntos(self._resolver(referencia), destino, solo)
+
+    def leer_adjuntos(
+        self,
+        referencia: str,
+        solo: tuple[int, ...] | None = None,
+        max_bytes: int = 0,
+    ) -> list[tuple[Adjunto, bytes]]:
+        return self._fuente.leer_adjuntos(self._resolver(referencia), solo, max_bytes)
 
     # -- identificadores cortos -------------------------------------------
 

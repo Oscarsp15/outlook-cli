@@ -26,6 +26,7 @@ from . import presentacion as vista
 from .config import Config, cargar
 from .consulta import Campo, Consulta
 from .errores import ErrorDeBuzon
+from .modelos import Adjunto
 from .servicio import Servicio
 
 P = ParamSpec("P")
@@ -230,6 +231,14 @@ def cmd_md(
         False, "--texto-plano",
         help="Usa el cuerpo de texto en vez del HTML (sale peor).",
     ),
+    sin_imagenes: bool = typer.Option(
+        False, "--sin-imagenes",
+        help="No mete las imágenes dentro del archivo (queda más ligero).",
+    ),
+    max_imagen: int = typer.Option(
+        2048, "--max-imagen",
+        help="Tope por imagen en KB. Las más grandes no se embeben.",
+    ),
 ) -> None:
     """Exporta un correo a Markdown, con cabecera YAML.
 
@@ -272,12 +281,25 @@ def cmd_md(
             lambda: _servicio().guardar_adjuntos(correo, destino_adjuntos)
         )
 
+    # Las imágenes pegadas en el cuerpo se meten dentro del archivo, en su sitio,
+    # en vez de enlazarlas: así el .md se puede mover o mandar y sigue entero.
+    imagenes: list[tuple[Adjunto, bytes]] = []
+    if not sin_imagenes and not texto_plano and item.adjuntos:
+        cuales = tuple(a.indice for a in item.adjuntos if a.es_imagen and a.incrustada)
+        if cuales:
+            imagenes = _ejecutar(
+                lambda: _servicio().leer_adjuntos(
+                    correo, solo=cuales, max_bytes=max_imagen * 1024
+                )
+            )
+
     texto = markdown.a_markdown(
         item,
         html=item.cuerpo_html,
         sin_hilo=sin_hilo,
         adjuntos_en=carpeta_relativa,
         nombres_guardados=[r.name for r in guardados] or None,
+        imagenes=imagenes or None,
     )
 
     if salida is None:
