@@ -8,7 +8,7 @@
 
 [buzon]
 # Cuenta por omision: el correo o el nombre que sale en `buzon cuentas`.
-cuenta = "alvaro.sotelo@contoso.com.pe"
+cuenta = "nombre.apellido@contoso.com.pe"
 
 # Carpeta por omision. Vacio o ausente = la bandeja de entrada de la cuenta.
 # Admite rutas: "Bandeja de entrada/Pases"

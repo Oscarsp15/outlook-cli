@@ -1,15 +1,15 @@
 # buzon
 
-Lee el correo de Outlook desde la terminal. **Solo lectura.**
+Lee el correo de Outlook desde la terminal, y deja borradores. **No envía nada.**
 
 ```
 $ buzon listar -n 5
 id         fecha          de                      asunto                                          
-C70C0000   hoy 03:53      Cabify                  Oscar, tu viaje por S/82,45                  @  
-C70B0000   hoy 02:56      Diego Herrera           ⏪ Pre-Read para su próxima reunión: Daily…      
-C70A0000   30 Aug 18:41   Operador Procesos       RE: ASIGNACIÓN DE CARTERAS: AGO '26 | INTER…  @  
-C7090000   30 Aug 03:00   Gustavo Palacios Vega   ASIGNACIÓN DE CARTERAS: AGO '26 | INTERFACE…  @  
-C7080000   29 Aug 19:03   Litware Time, Inc.      Resumen semanal de horas                        
+C70C0000   hoy 03:53      Cabify                  Álvaro, tu viaje por S/64,30                 @  
+C70B0000   hoy 02:56      Diego Herrera           ⏪ Resumen previo de su reunión: Comité de…      
+C70A0000   30 Aug 18:41   Operador Procesos       RE: ASIGNACIÓN DE CARTERAS: AGO '26 | CORT…  @  
+C7090000   30 Aug 03:00   Gustavo Palacios Vega   ASIGNACIÓN DE CARTERAS: AGO '26 | CORTE: A…  @  
+C7080000   29 Aug 19:03   Litware Time, Inc.      Resumen semanal de horas                         
 
 5 correo(s). Para leer uno: buzon ver C70C0000
 ```
@@ -39,6 +39,17 @@ cd outlook-cli
 pip install -e ".[windows]"
 ```
 
+Para que `buzon md` exporte con todo —negritas, listas, enlaces, tablas e
+imágenes— hace falta además el extra `md`:
+
+```bash
+pip install -e ".[windows,md]"
+```
+
+Es opcional a propósito: quien solo lista y lee correo no tiene por qué cargar
+con `lxml`, que trae binarios compilados. Sin él, `md` sigue funcionando y avisa
+por la salida de error de qué se está perdiendo.
+
 Lo recomendable para una herramienta de uso diario es **pipx**, que la deja
 aislada en su propio entorno pero con el comando disponible en cualquier
 terminal:
@@ -66,6 +77,9 @@ buzon ver C70C0000                  # leer uno
 buzon adjuntos C70C0000 -o ./descargas
 buzon md C70C0000 -o notas/         # exportar a Markdown
 buzon exportar --desde 1m > correos.jsonl
+
+buzon redactar -p ana@contoso.com.pe -s "Pase" -b "Ya está."   # deja un borrador
+buzon responder C70C0000 -b "Conforme."                        # otro borrador
 ```
 
 Cualquier comando admite `--help`.
@@ -100,7 +114,7 @@ El identificador largo funciona siempre.
 ### Dónde buscar
 
 ```bash
-buzon buscar "diego" --en remitente
+buzon buscar "palacios" --en remitente
 buzon buscar "2800"   --en cuerpo      # lento: hay que traer cada cuerpo
 buzon buscar "pase"   --en asunto      # rápido
 ```
@@ -132,8 +146,8 @@ para: ["Gustavo Palacios Vega", "Rolando Antonio Zegarra Pinto"]
 copia: ["BI Financiera Contoso", "Álvaro Sotelo"]
 fecha: 2026-08-30T18:41:37
 carpeta: "Bandeja de entrada"
-adjuntos: ["Outlook-j3e5tx3i.png", "image.png"]
-id: 000000009C93B16D0DFBD24FBE5AD8427D0210B007...
+adjuntos: ["Outlook-4qz1m0vd.png", "image.png"]
+id: 000000004A17E82C5B90D3418C6F2E7A1D459E0B05...
 exportado: 2026-08-31T09:56:37
 ---
 ```
@@ -193,6 +207,45 @@ enlaza **por el nombre que acabaron teniendo en disco**: si el correo traía
 cuatro `image.png`, en disco son `image.png`, `image (2).png`… y enlazar el
 nombre original dejaría tres de cada cuatro enlaces rotos.
 
+### Dejar un borrador
+
+El programa **no envía y no va a enviar**. Lo que hace es dejar el correo escrito
+en la carpeta Borradores de Outlook, para que lo abras, lo repases y lo mandes tú.
+
+```bash
+buzon redactar -p ana@contoso.com.pe -s "Pase S.31287" -b "Ya está desplegado."
+buzon redactar -p ana@contoso.com.pe -p luis@contoso.com.pe -s "Base 102" -F nota.txt
+buzon redactar -p ana@contoso.com.pe -s "Cierre" -a informe.xlsx -a anexo.pdf
+git log --oneline -5 | buzon redactar -p ana@contoso.com.pe -s "Lo de hoy"
+```
+
+El cuerpo sale de `--cuerpo`, de un archivo con `--archivo`, o **de la tubería**,
+que es lo que convierte esto en algo encadenable: la salida de cualquier programa
+se puede dejar redactada sin pasar por el portapapeles. Con `--html` el cuerpo se
+pasa tal cual; sin él se escribe como texto plano, que es lo que se teclea en una
+terminal.
+
+`--para` admite las dos formas en que la gente escribe una lista, porque las dos
+aparecen: `-p ana@… -p luis@…` sale de teclearlo, y `-p "ana@…, luis@…"` sale de
+copiar y pegar de otro correo. Admitir solo una habría creado un destinatario
+llamado `"ana@…, luis@…"` que Outlook no resuelve y que solo se descubre al abrir
+el borrador.
+
+Para responder a algo que ya está en el buzón:
+
+```bash
+buzon responder C70C0000 -b "Conforme, lo reviso mañana."
+buzon responder C70C0000 --a-todos -b "Copio a todos."
+buzon responder C70C0000 --reenviar -p ana@contoso.com.pe -b "Te paso esto."
+```
+
+**La cita del hilo la construye Outlook, no este programa.** `responder` usa
+`Reply`, `ReplyAll` y `Forward`, que ya devuelven el cuerpo citado con su cabecera
+y sus destinatarios; lo que escribes se antepone. Reconstruir la cita a mano
+habría significado reinventar el formato de citado de Outlook para acabar
+pareciéndosele, y equivocarse en las respuestas dentro de un hilo largo. Los tres
+crean un mensaje **nuevo**: el original no se toca ni se marca como leído.
+
 ### Encadenar con otros programas
 
 `--json` saca el resultado como JSON en vez de una tabla:
@@ -218,7 +271,7 @@ Para no repetir la cuenta en cada llamada, copia `buzon.toml.ejemplo` a
 
 ```toml
 [buzon]
-cuenta = "alvaro.sotelo@contoso.com.pe"
+cuenta = "nombre.apellido@contoso.com.pe"
 limite = 25
 ```
 
@@ -229,29 +282,53 @@ manda sobre el archivo.
 > `buzon.toml` está en el `.gitignore` a propósito: suele llevar la cuenta
 > corporativa.
 
-## Solo lectura
+## No puede enviar
 
-El programa **no puede** enviar, borrar, mover ni marcar como leído. No es una
-promesa: es una propiedad comprobada.
+El programa **no puede enviar, borrar, mover ni marcar como leído**. Puede dejar
+un borrador en Outlook, y nada más. No es una promesa: es una propiedad
+comprobada, y está partida en dos precisamente para no diluirla.
 
-* El contrato (`protocolo.py`) no tiene ningún método que escriba.
-* El adaptador no llama a `Send`, `Delete`, `Save`, `Move`, `Copy` ni `Display`,
-  y hay un test que lo verifica **sobre el árbol sintáctico** del módulo, así que
-  falla si alguien añade una de esas llamadas.
-* Leer un correo, incluido su cuerpo, no lo marca como leído. Está comprobado
-  contra un buzón real: se lee un correo sin leer y sigue sin leer.
+**Lo que lee no escribe.** `adaptadores/outlook_com.py`, el módulo que trae los
+correos, no llama a `Send`, `Delete`, `Save`, `Move`, `Copy` ni `Display`. Un
+test lo verifica **sobre el árbol sintáctico** del módulo, así que falla si
+alguien añade una de esas llamadas.
+
+**Lo que escribe solo sabe guardar.** Crear un borrador obliga a llamar a
+`Save()`, así que eso vive en un módulo aparte —`adaptadores/outlook_borradores.py`—
+con su propio test de árbol sintáctico: exige que `Save` esté y **prohíbe
+`Send`, `Delete`, `Move`, `Copy`, `Display`, `Close` y `SaveAs`**. Un tercer test
+recorre *todos* los módulos del programa y falla si `Save` aparece en cualquier
+otro, de modo que también cubre el módulo que alguien escriba mañana.
+
+**Y el contrato lo refleja.** Son dos puertos en `protocolo.py`, no uno:
+`FuenteDeCorreo` sigue sin tener ni un solo método que escriba, y
+`RedactorDeBorradores` es opcional — un `Servicio` armado sin él no puede crear
+borradores, y no porque se le prohíba sino porque le falta la pieza.
+
+Además, leer un correo —incluido su cuerpo— no lo marca como leído. Está
+comprobado contra un buzón real: se lee uno sin leer y sigue sin leer.
 
 Lo único que escribe en disco son los adjuntos que le pidas y el archivo de
 identificadores cortos.
+
+> Si algún día alguien quiere que envíe, eso cambia la naturaleza del programa y
+> hay que decidirlo a propósito, no de pasada: lo que hoy hace verificable el
+> "no envía" es exactamente que ningún módulo llama a `Send`.
 
 ## Cómo está montado
 
 ```
 cli.py            entiende los argumentos y pinta        ── no sabe de Outlook
   └ servicio.py   los casos de uso                       ── no sabe de Outlook
-      └ protocolo.py   el contrato: "de dónde salen los correos"
-          ├ adaptadores/outlook_com.py   ← el único módulo que toca COM
-          └ adaptadores/memoria.py       ← el que usan los tests
+      └ protocolo.py   los dos contratos
+          ├ FuenteDeCorreo ......... "de dónde salen los correos"
+          │   ├ adaptadores/outlook_com.py         ← lee, y no sabe escribir
+          │   └ adaptadores/memoria.py             ← el que usan los tests
+          └ RedactorDeBorradores ... "dónde se deja un borrador"
+              ├ adaptadores/outlook_borradores.py  ← el único que llama a Save
+              └ adaptadores/memoria.py             ← el que usan los tests
+
+              adaptadores/_comun.py  ← la fontanería COM que comparten los dos
 ```
 
 La idea es una sola: **encerrar COM en un módulo y sacar toda la lógica de ahí.**
@@ -259,10 +336,15 @@ De eso salen tres cosas:
 
 1. Los tests corren sin Outlook, en cualquier sistema operativo.
 2. Añadir Microsoft Graph algún día es escribir un adaptador, no reescribir.
-3. Lo difícil —el filtro de búsqueda— se prueba de verdad, porque es lógica pura.
+3. Lo difícil —el filtro de búsqueda, el citado de un hilo— se prueba de verdad,
+   porque es lógica pura y vive fuera del adaptador (`consulta.py`, `cita.py`).
 
-Fuera del adaptador solo circulan `dataclasses` congelados (`modelos.py`). Un
-objeto COM nunca sale de `outlook_com.py`.
+Fuera de los adaptadores solo circulan `dataclasses` congelados (`modelos.py`).
+Un objeto COM nunca sale de la carpeta `adaptadores/`.
+
+**Que sean dos puertos y no uno es la decisión que sostiene el "no envía".** Si
+leer y escribir compartieran contrato, la garantía sería un comentario. Separados,
+cada módulo se puede comprobar por lo que *no* contiene.
 
 ### Las trampas que resuelve el adaptador
 
@@ -312,21 +394,27 @@ mypy                      # tipos, en modo estricto
 ### Sobre la cobertura
 
 ```
-consulta.py      100%   ← el filtro de búsqueda
-modelos.py       100%
-protocolo.py     100%
-markdown.py       98%
-nombres.py        94%
-servicio.py       92%
-presentacion.py   91%
-outlook_com.py    86%   ← el adaptador COM
-────────────────────
-TOTAL             91%
+cita.py                 100%   ← el citado de un hilo
+consulta.py             100%   ← el filtro de búsqueda
+errores.py              100%
+protocolo.py            100%
+markdown.py              97%
+modelos.py               97%
+servicio.py              95%
+nombres.py               94%
+presentacion.py          91%
+outlook_borradores.py    88%   ← el adaptador que redacta
+cli.py                   86%
+outlook_com.py           81%   ← el adaptador que lee
+_comun.py                72%
+──────────────────────────────
+TOTAL                    91%
 ```
 
-El adaptador no llega al 100% y no va a llegar: la parte que habla con COM
-—`Dispatch`, `Restrict`, `SaveAsFile`— solo se puede ejercitar con Outlook
-delante.
+Los adaptadores no llegan al 100% y no van a llegar: la parte que habla con COM
+—`Dispatch`, `Restrict`, `SaveAsFile`, `Save`— solo se puede ejercitar con
+Outlook delante. `_comun.py` es el que menos cubre porque es casi todo eso:
+conectar con Outlook y enumerar cuentas.
 
 Lo que sí está probado son sus **decisiones**, que es donde caben los errores:
 descartar lo que no es un correo, traducir un remitente interno de Exchange,

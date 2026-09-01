@@ -50,7 +50,7 @@ def sin_com(monkeypatch):
 def buzon(correos, nombre="Bandeja de entrada", **kw):
     entrada = CarpetaFalsa(nombre, correos=correos, **kw)
     raiz = CarpetaFalsa("Buzón", hijas=[entrada])
-    cuenta = CuentaFalsa("Oscar", "alvaro@contoso.com.pe", AlmacenFalso(raiz, entrada))
+    cuenta = CuentaFalsa("Álvaro", "alvaro@contoso.com.pe", AlmacenFalso(raiz, entrada))
     return adaptador_con(NamespaceFalso([cuenta])), entrada
 
 
@@ -68,7 +68,7 @@ class TestSoloLosCorreos:
 
     def test_obtener_rechaza_lo_que_no_es_un_correo(self) -> None:
         cita = CorreoFalso(clase=OL_REUNION, entry_id="X" * 44)
-        cuenta = CuentaFalsa("Oscar", "alvaro@contoso.com.pe")
+        cuenta = CuentaFalsa("Álvaro", "alvaro@contoso.com.pe")
         adaptador = adaptador_con(NamespaceFalso([cuenta], {"X" * 44: cita}))
         with pytest.raises(CorreoNoEncontrado, match="no es un correo"):
             adaptador.obtener("X" * 44)
