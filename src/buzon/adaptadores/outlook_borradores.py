@@ -52,6 +52,7 @@ Outlook.
 from __future__ import annotations
 
 import logging
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,15 @@ log = logging.getLogger(__name__)
 
 OL_CORREO = 0
 """`olMailItem`, lo que hay que pedirle a `CreateItem` para un correo."""
+
+CLASE_CORREO = "IPM.Note"
+"""La clase de mensaje que espera `Items.Add` para un correo normal.
+
+`Items.Add` se nombra por clase de mensaje y `CreateItem` por número; son dos
+formas de pedir lo mismo a dos objetos distintos."""
+
+OL_BORRADORES = 16
+"""`olFolderDrafts`, para pedírsela a `GetDefaultFolder` de un almacén."""
 
 OL_MAIL = 43
 """`Class` de un MailItem. A una convocatoria de reunión no se le responde así."""
@@ -113,12 +123,7 @@ class RedactorOutlook:
             # equivocó al escribirla, vale más no dejarle un elemento suelto en
             # Outlook que luego tenga que ir a borrar a mano.
             cuenta_com = buscar_cuenta(ns, cuenta)
-            try:
-                item = ns.Application.CreateItem(OL_CORREO)
-            except Exception as exc:
-                raise BorradorNoGuardado(
-                    f"Outlook no pudo crear el correo: {exc}"
-                ) from exc
+            item = self._correo_nuevo_en(cuenta_com)
 
             item.Subject = redaccion.asunto
             item.To = _juntar(redaccion.para)
@@ -235,6 +240,43 @@ class RedactorOutlook:
                 ) from exc
             puestos.append(ruta.name)
         return tuple(puestos)
+
+    def _correo_nuevo_en(self, cuenta_com: Any) -> Any:
+        """Un correo vacío, creado **dentro** de los Borradores de esa cuenta.
+
+        Aquí está la diferencia que cuesta un rato descubrir:
+        `Application.CreateItem` crea el elemento en el **almacén por omisión**
+        del perfil, siempre, sin que haya forma de decirle otro. Y
+        `SendUsingAccount` no lo mueve: solo decide desde qué cuenta *saldría*
+        si alguien lo enviara. Con las dos cosas juntas, quien pide
+        ``--cuenta trabajo`` acaba con el borrador en los Borradores de la
+        cuenta personal, que es justo donde no lo va a buscar.
+
+        `Items.Add` sobre la carpeta destino, en cambio, lo crea ya en el
+        almacén correcto. Se sigue fijando `SendUsingAccount` después, porque
+        una cosa es dónde vive el borrador y otra desde dónde se enviaría.
+
+        Si el almacén no deja pedir su carpeta —hay cuentas delegadas y archivos
+        de datos donde no— se cae a `CreateItem` y se avisa, porque dejar el
+        borrador en otra bandeja es peor que acertar, pero mucho mejor que no
+        dejar redactar.
+        """
+        try:
+            borradores = cuenta_com.DeliveryStore.GetDefaultFolder(OL_BORRADORES)
+            return borradores.Items.Add(CLASE_CORREO)
+        except Exception:  # noqa: BLE001 - COM no distingue "no existe" de "no puedo"
+            log.debug("No se pudo abrir Borradores de la cuenta", exc_info=True)
+            print(
+                "aviso: no se pudo abrir la carpeta Borradores de esa cuenta; el "
+                "borrador queda en la de la cuenta por omisión de Outlook.",
+                file=sys.stderr,
+            )
+        try:
+            return self._namespace().Application.CreateItem(OL_CORREO)
+        except Exception as exc:
+            raise BorradorNoGuardado(
+                f"Outlook no pudo crear el correo: {exc}"
+            ) from exc
 
     def _guardar(
         self,

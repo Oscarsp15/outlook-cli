@@ -33,8 +33,9 @@ from buzon.protocolo import RedactorDeBorradores
 from buzon.servicio import Servicio
 from dobles_com import (
     AdjuntoFalso,
+    AlmacenFalso,
     AplicacionFalsa,
-    BorradorFalso,
+    CarpetaFalsa,
     CorreoFalso,
     CuentaFalsa,
     NamespaceFalso,
@@ -316,12 +317,27 @@ def _redactor(por_id=None, cuentas=None, aplicacion=None):
     return redactor_con(ns), ns
 
 
+def _creado(ns, cual=1):
+    """El elemento que el adaptador creó, buscado donde Outlook lo pondría.
+
+    Se mira en los Borradores de la cuenta y no en `Application.creados`
+    porque es justo ahí donde tiene que aparecer: ver
+    `TestElBorradorVaALaCuentaQueSePidio`.
+    """
+    return _borradores(ns, cual).creados[0]
+
+
+def _borradores(ns, cual=1):
+    """La coleccion `Items` de los Borradores de esa cuenta."""
+    return ns.Accounts.Item(cual).DeliveryStore.borradores.Items
+
+
 class TestElAdaptadorRedacta:
     """Las decisiones del adaptador, contra los dobles de COM."""
 
     def test_crea_el_correo_y_lo_guarda(self) -> None:
         aplicacion = AplicacionFalsa()
-        redactor, _ = _redactor(aplicacion=aplicacion)
+        redactor, ns = _redactor(aplicacion=aplicacion)
         borrador = redactor.redactar(
             Redaccion(
                 cuerpo="Ya está.",
@@ -331,7 +347,7 @@ class TestElAdaptadorRedacta:
                 copia_oculta=("yo@contoso.com.pe",),
             )
         )
-        item = aplicacion.creados[0]
+        item = _creado(ns)
         assert item.guardado, "un borrador sin Save() no existe en Outlook"
         assert item.To == "ana@contoso.com.pe; luis@contoso.com.pe"
         assert item.CC == "jefe@contoso.com.pe"
@@ -349,32 +365,70 @@ class TestElAdaptadorRedacta:
 
     def test_sin_html_se_escribe_en_el_cuerpo_de_texto(self) -> None:
         aplicacion = AplicacionFalsa()
-        redactor, _ = _redactor(aplicacion=aplicacion)
+        redactor, ns = _redactor(aplicacion=aplicacion)
         redactor.redactar(Redaccion(cuerpo="a < b", para=("a@contoso.com.pe",)))
-        item = aplicacion.creados[0]
+        item = _creado(ns)
         assert item.Body == "a < b"
         assert item.HTMLBody == ""
 
     def test_con_html_se_escribe_en_el_cuerpo_html(self) -> None:
         aplicacion = AplicacionFalsa()
-        redactor, _ = _redactor(aplicacion=aplicacion)
+        redactor, ns = _redactor(aplicacion=aplicacion)
         redactor.redactar(
             Redaccion(cuerpo="<p>hola</p>", es_html=True, para=("a@contoso.com.pe",))
         )
-        item = aplicacion.creados[0]
+        item = _creado(ns)
         assert item.HTMLBody == "<p>hola</p>"
         # Solo una de las dos: escribir las dos deja ganar a la última.
         assert item.Body == ""
 
-    def test_la_cuenta_se_elige_antes_de_crear_nada(self) -> None:
+    def test_el_borrador_va_a_los_borradores_de_la_cuenta_que_se_pidio(self) -> None:
+        """Nació de un fallo real, y de los que peor se encuentran leyendo código.
+
+        `Application.CreateItem` crea el elemento en el almacén **por omisión**
+        del perfil, siempre. Y `SendUsingAccount` no lo mueve: solo dice desde
+        qué cuenta saldría. Con las dos cosas, pedir `--cuenta trabajo` dejaba
+        el borrador en los Borradores de la cuenta personal — donde nadie lo iba
+        a buscar, y sin que ningún test se enterase porque el borrador sí se
+        creaba y sí se guardaba.
+
+        Lo que lo arregla es crear el elemento con `Items.Add` sobre la carpeta
+        destino. Por eso este test mira **en qué carpeta apareció**, y no solo
+        que exista.
+        """
         aplicacion = AplicacionFalsa()
         cuentas = [CuentaFalsa("Personal", "yo@outlook.es"),
                    CuentaFalsa("Trabajo", "alvaro@contoso.com.pe")]
-        redactor, _ = _redactor(cuentas=cuentas, aplicacion=aplicacion)
+        redactor, ns = _redactor(cuentas=cuentas, aplicacion=aplicacion)
         redactor.redactar(
             Redaccion(cuerpo="hola", para=("a@contoso.com.pe",)), cuenta="TRABAJO"
         )
-        assert aplicacion.creados[0].SendUsingAccount.SmtpAddress == "alvaro@contoso.com.pe"
+
+        assert _borradores(ns, 1).creados == [], "no puede caer en la otra cuenta"
+        item = _creado(ns, 2)
+        assert item.guardado
+        assert item.SendUsingAccount.SmtpAddress == "alvaro@contoso.com.pe"
+        # Y no por `CreateItem`, que es lo que lo mandaba al almacén de siempre.
+        assert aplicacion.creados == []
+
+    def test_si_la_cuenta_no_expone_sus_borradores_avisa_y_sigue(self, capsys) -> None:
+        """Hay cuentas delegadas y archivos de datos que no dejan pedir la carpeta.
+
+        Ahí se cae a `CreateItem`, que deja el borrador en la cuenta por omisión.
+        Es peor que acertar, pero mucho mejor que no dejar redactar — y se avisa,
+        porque un borrador en otra bandeja sin avisar es un borrador perdido.
+        """
+        aplicacion = AplicacionFalsa()
+        cuentas = [CuentaFalsa(
+            "Delegada", "otro@contoso.com.pe",
+            AlmacenFalso(CarpetaFalsa("Buzón"), sin_borradores=True),
+        )]
+        redactor, _ = _redactor(cuentas=cuentas, aplicacion=aplicacion)
+        borrador = redactor.redactar(Redaccion(cuerpo="hola", para=("a@contoso.com.pe",)))
+
+        assert borrador.id, "tiene que dejar redactar igualmente"
+        assert len(aplicacion.creados) == 1, "cae a CreateItem"
+        assert "cuenta por omisión" in capsys.readouterr().err
 
     def test_una_cuenta_que_no_existe_no_deja_un_borrador_suelto(self) -> None:
         from buzon.errores import CuentaNoEncontrada
@@ -389,41 +443,34 @@ class TestElAdaptadorRedacta:
 
     def test_los_adjuntos_se_anaden_por_su_ruta(self, tmp_path) -> None:
         aplicacion = AplicacionFalsa()
-        redactor, _ = _redactor(aplicacion=aplicacion)
+        redactor, ns = _redactor(aplicacion=aplicacion)
         uno, dos = tmp_path / "a.pdf", tmp_path / "b.xlsx"
         borrador = redactor.redactar(
             Redaccion(cuerpo="hola", para=("a@contoso.com.pe",), adjuntos=(uno, dos))
         )
-        assert aplicacion.creados[0].Attachments.rutas_anadidas == [str(uno), str(dos)]
+        assert _creado(ns).Attachments.rutas_anadidas == [str(uno), str(dos)]
         assert borrador.adjuntos == ("a.pdf", "b.xlsx")
 
     def test_si_outlook_rechaza_un_adjunto_no_se_guarda_a_medias(self, tmp_path) -> None:
         # Un borrador al que le falta justo el adjunto que importaba, y que
         # además parece haber salido bien, es peor que no tener borrador.
-        class AplicacionQueRechaza(AplicacionFalsa):
-            def CreateItem(self, tipo: int) -> BorradorFalso:  # noqa: N802
-                nuevo = super().CreateItem(tipo)
-                nuevo.Attachments.revienta = True
-                return nuevo
-
-        aplicacion = AplicacionQueRechaza()
-        redactor, _ = _redactor(aplicacion=aplicacion)
+        redactor, ns = _redactor()
+        _borradores(ns).al_crear = lambda item: setattr(
+            item.Attachments, "revienta", True
+        )
         with pytest.raises(BorradorNoGuardado, match="adjuntar"):
             redactor.redactar(
                 Redaccion(
                     cuerpo="hola", para=("a@contoso.com.pe",), adjuntos=(tmp_path / "a.pdf",)
                 )
             )
-        assert not aplicacion.creados[0].guardado
+        assert not _creado(ns).guardado
 
     def test_si_outlook_se_cierra_a_mitad_se_explica(self) -> None:
-        class AplicacionQueSeCierra(AplicacionFalsa):
-            def CreateItem(self, tipo: int) -> BorradorFalso:  # noqa: N802
-                nuevo = super().CreateItem(tipo)
-                nuevo._revienta_al_guardar = True
-                return nuevo
-
-        redactor, _ = _redactor(aplicacion=AplicacionQueSeCierra())
+        redactor, ns = _redactor()
+        _borradores(ns).al_crear = lambda item: setattr(
+            item, "_revienta_al_guardar", True
+        )
         with pytest.raises(BorradorNoGuardado) as fallo:
             redactor.redactar(Redaccion(cuerpo="hola", para=("a@contoso.com.pe",)))
         assert "Outlook" in (fallo.value.sugerencia or "")

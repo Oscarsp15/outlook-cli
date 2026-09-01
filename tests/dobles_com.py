@@ -178,6 +178,10 @@ class ItemsFalsos:
         self.admite_sort = admite_sort
         self.filtro_recibido: str | None = None
         self.ordenado_por: tuple[str, bool] | None = None
+        self.creados: list[Any] = []
+        self.al_crear: Any = None
+        """Gancho para que un test estropee a proposito lo que se acaba
+        de crear: un adjunto que Outlook rechaza, un Save que revienta."""
 
     @property
     def Count(self) -> int:  # noqa: N802
@@ -194,6 +198,23 @@ class ItemsFalsos:
         nuevo = ItemsFalsos(self._correos)
         nuevo.filtro_recibido = filtro
         return nuevo
+
+    def Add(self, clase: str) -> Any:  # noqa: N802
+        """Crea un elemento **dentro** de esta carpeta, como hace Outlook.
+
+        Es la diferencia que importa frente a `Application.CreateItem`, que
+        siempre lo crea en el almacén por omisión. Se apunta lo creado para que
+        un test pueda comprobar en qué carpeta acabó.
+
+        `BorradorFalso` se define más abajo en este mismo módulo: para cuando
+        alguien llama a `Add` ya existe.
+        """
+        item = BorradorFalso()
+        item.clase_pedida = clase
+        if self.al_crear is not None:
+            self.al_crear(item)
+        self.creados.append(item)
+        return item
 
     def Sort(self, campo: str, descendente: bool = False) -> None:  # noqa: N802
         if not self.admite_sort:
@@ -240,10 +261,16 @@ class CarpetaFalsa:
 
 class AlmacenFalso:
     def __init__(self, raiz: CarpetaFalsa, entrada: CarpetaFalsa | None = None,
-                 revienta: bool = False) -> None:
+                 revienta: bool = False,
+                 borradores: CarpetaFalsa | None = None,
+                 sin_borradores: bool = False) -> None:
         self._raiz = raiz
         self._entrada = entrada or raiz
         self._revienta = revienta
+        self.borradores = borradores or CarpetaFalsa('Borradores')
+        self._sin_borradores = sin_borradores
+        """`sin_borradores` imita los almacenes que no dejan pedir su
+        carpeta: cuentas delegadas, archivos de datos montados a mano."""
 
     def GetRootFolder(self) -> CarpetaFalsa:  # noqa: N802
         if self._revienta:
@@ -253,6 +280,10 @@ class AlmacenFalso:
     def GetDefaultFolder(self, cual: int) -> CarpetaFalsa:  # noqa: N802
         if self._revienta:
             raise RuntimeError("buzón no disponible")
+        if cual == 16:  # olFolderDrafts
+            if self._sin_borradores:
+                raise RuntimeError("esta cuenta no expone sus Borradores")
+            return self.borradores
         return self._entrada
 
 
