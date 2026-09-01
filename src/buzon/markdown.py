@@ -15,11 +15,55 @@ se cae al texto plano si no hay HTML o si falta la biblioteca.
 El archivo lleva delante un bloque YAML con quién lo mandó, cuándo y **el
 identificador del correo**. Ese identificador es lo que convierte el archivo en
 algo rastreable: dentro de un año se puede volver al original en el buzón.
+
+## Las bibliotecas de terceros son opcionales a propósito
+
+Aquí se usan `bs4`, `lxml` y `html2text`, y **ninguna de las tres está entre las
+dependencias obligatorias**: se importan dentro de las funciones y, si no están,
+la exportación sale igual —peor, pero entera—. No se quiere que quien solo lista
+correos cargue con un árbol de dependencias que solo hace falta para `buzon md`.
+
+Eso deja **tres niveles de calidad de salida**, y conviene tenerlos delante
+porque la diferencia entre el primero y el último es grande:
+
+1. **Con las tres.** El HTML se limpia (tablas de maquetación, Wingdings, los
+   inventos de Word) y se convierte con `html2text`: negritas, listas, enlaces,
+   tablas y las imágenes embebidas. Es para lo que está pensado el comando.
+2. **Sin `html2text`** (pero con `bs4`). Ya no hay conversor, así que se cae al
+   **texto plano** del correo: se pierden negritas, listas, enlaces, tablas e
+   imágenes, y queda el texto recompuesto lo mejor que se puede.
+3. **Sin `bs4`.** Ni siquiera se puede limpiar el HTML: lo único que se hace es
+   sustituir los espacios duros y los caracteres de ancho cero. Como sin `bs4`
+   tampoco hay a quién darle ese HTML medio limpio, en la práctica se acaba
+   también en el texto plano.
+
+`lxml` es aparte: es solo el analizador rápido. Si falta, `bs4` trabaja con
+`html.parser` de la biblioteca estándar y el resultado es el mismo nivel 1, así
+que no se avisa de su ausencia —avisar de algo que no cambia el resultado es
+enseñar al usuario a ignorar los avisos—.
+
+Lo que sí se quiere es que el usuario **se entere**. Antes, faltando una de
+ellas, el archivo salía notablemente peor sin decir nada y no había forma de
+saber que faltaba algo. Ahora se avisa, y el aviso tiene tres decisiones detrás:
+
+- **Por `sys.stderr`, nunca por la salida estándar.** En `buzon md ID > pase.md`
+  la salida estándar *es* el archivo: un aviso ahí acabaría dentro del Markdown.
+- **Una sola vez por biblioteca**, con la bandera de módulo `_AVISOS_DADOS`.
+  Exportar una carpeta entera repetiría el mismo aviso por cada correo, y eso ya
+  no es un aviso, es ruido. `olvidar_avisos()` la limpia, que es lo que
+  necesitan los tests.
+- **Escrito desde aquí y no por `warnings`.** El destinatario es una persona
+  mirando la terminal, no un programa: `warnings` sale con el formato
+  ``archivo:línea: Categoría``, que no le dice nada a quien solo quiere saber
+  qué instalar. Emitirlo desde este módulo tiene además la ventaja de que la CLI
+  no necesita enterarse de nada: quien degrada es quien avisa.
 """
 from __future__ import annotations
 
 import re
+import sys
 from datetime import datetime
+from typing import Any
 
 from .modelos import Adjunto, Correo
 
@@ -75,6 +119,100 @@ Medido sobre correos de verdad: los logos de firma rondan los 245x85 y 193x86
 918x469, casi medio millón. Entre medias no hay casi nada, así que el corte
 separa bien el logo de la firma del contenido de verdad.
 """
+
+
+_AVISOS_DADOS: set[str] = set()
+"""Bibliotecas por las que ya se avisó en esta ejecución. Ver la cabecera."""
+
+COMO_INSTALAR = 'pip install "buzon[md]"'
+"""La orden exacta que sube el nivel de salida. Un aviso sin esto es un lamento."""
+
+
+def olvidar_avisos() -> None:
+    """Vuelve a permitir los avisos que ya se dieron.
+
+    En uso normal no hace falta llamarla: cada aviso se da una vez por ejecución
+    y ahí acaba. Existe para los tests, que necesitan comprobar el mismo aviso
+    varias veces dentro del mismo proceso.
+    """
+    _AVISOS_DADOS.clear()
+
+
+def _avisar_de_lo_que_falta(biblioteca: str, se_pierde: str) -> None:
+    """Dice por `stderr` qué falta, en qué nivel deja la salida y cómo subirlo.
+
+    Va por el flujo de error y no por el de salida porque `buzon md ID > pase.md`
+    es un uso previsto: ahí la salida estándar **es el archivo**, y un aviso
+    escrito en ella acabaría dentro del Markdown, encima del bloque YAML.
+    """
+    if biblioteca in _AVISOS_DADOS:
+        return
+    _AVISOS_DADOS.add(biblioteca)
+    print(
+        f"aviso: falta «{biblioteca}»: {se_pierde}.\n"
+        f"       se instala con  {COMO_INSTALAR}",
+        file=sys.stderr,
+    )
+
+
+_parser_elegido: str | None = None
+"""El analizador que se decidió usar, negociado una sola vez por proceso."""
+
+
+def _mejor_parser() -> str:
+    """El mejor analizador de HTML que haya instalado.
+
+    `lxml` es el bueno —rápido y tolerante con el HTML roto que manda Outlook—,
+    pero es una dependencia opcional, y estar `bs4` no significa estar `lxml`.
+
+    Cuando falta, `BeautifulSoup(html, "lxml")` lanza `bs4.FeatureNotFound`, que
+    **hereda de `ValueError`, no de `ImportError`**: por eso el ``except
+    ImportError`` que envuelve al ``from bs4 import ...`` no la veía y el
+    comando `md` se caía con un rastro de pila. Se prueba aquí, una sola vez, y
+    se cae a `html.parser` de la biblioteca estándar, que siempre está.
+
+    Se cae al analizador de la estándar y no al camino sin `bs4` porque no hay
+    comparación: `html.parser` construye el mismo árbol y deja intacta toda la
+    limpieza —tablas, Wingdings, párrafos de margen cero—, mientras que sin
+    `bs4` no queda más que sustituir espacios duros. La diferencia entre los dos
+    analizadores es la velocidad y la tolerancia al HTML mal cerrado; la
+    diferencia entre limpiar y no limpiar es el archivo entero.
+
+    La decisión se guarda: renegociarla en cada llamada sería repetir trabajo y,
+    peor, dejaría abierto que dos llamadas de la misma exportación usaran
+    analizadores distintos.
+    """
+    global _parser_elegido
+    if _parser_elegido is not None:
+        return _parser_elegido
+    from bs4 import BeautifulSoup
+
+    try:
+        BeautifulSoup("", "lxml")
+    except ValueError:
+        # `bs4.FeatureNotFound` es lo que se está capturando. Se nombra a su
+        # padre y no a ella para no depender de dónde la expone cada versión de
+        # bs4 —en la 4.13 se mudó a `bs4.exceptions`, reexportada— y para no
+        # tener que importar un nombre que quizá no exista solo para el except.
+        _parser_elegido = "html.parser"
+    else:
+        _parser_elegido = "lxml"
+    return _parser_elegido
+
+
+def hacer_sopa(html: str) -> Any:
+    """Una sopa de `bs4` con el mejor analizador disponible.
+
+    Es el único sitio del módulo donde se construye un `BeautifulSoup`. Estaba
+    repetido en tres funciones, y repetido significaba que arreglar el fallo del
+    analizador que falta había que acordarse de arreglarlo tres veces.
+
+    Lanza `ImportError` si no hay `bs4`; de eso se ocupa quien llama, que es
+    quien sabe a qué degradar.
+    """
+    from bs4 import BeautifulSoup
+
+    return BeautifulSoup(html, _mejor_parser())
 
 
 def _traducir_simbolos(sopa: object) -> None:
@@ -239,9 +377,7 @@ def _parrafos_pegados_a_lineas(sopa: object) -> None:
     salto. Los que sí tienen margen se quedan como párrafos, y los párrafos
     vacíos siguen dando la línea en blanco que les toca.
     """
-    from bs4 import BeautifulSoup
-
-    fabrica = BeautifulSoup("", "lxml")
+    fabrica = hacer_sopa("")
     for parrafo in sopa.find_all("p"):  # type: ignore[attr-defined]
         margenes = _margenes_verticales(str(parrafo.get("style", "")))
         if margenes is None or not all(_es_cero(m) for m in margenes):
@@ -261,9 +397,7 @@ def _cuadrar_tabla(tabla: object) -> None:
     Se deshace el ``colspan`` en celdas vacías y se rellenan las filas cortas,
     que es lo más parecido a lo que se ve en Outlook.
     """
-    from bs4 import BeautifulSoup
-
-    vacia = BeautifulSoup("<td></td>", "lxml")
+    vacia = hacer_sopa("<td></td>")
 
     for fila in tabla.find_all("tr"):  # type: ignore[attr-defined]
         for celda in fila.find_all(["td", "th"]):
@@ -356,14 +490,21 @@ def limpiar_html(html: str) -> str:
     es una caja con borde. Convertirla a tabla de Markdown produce un ``|  |``
     que no dice nada, así que se deshace y su contenido queda como texto normal.
     Las tablas de verdad, con varias columnas, se dejan en paz.
+
+    Sin `bs4` no hay árbol que recorrer y se cae al nivel 3 de la cabecera: se
+    sustituyen los espacios y poco más. Se avisa, porque la diferencia se ve.
     """
     try:
-        from bs4 import BeautifulSoup
+        sopa = hacer_sopa(html)
     except ImportError:
+        _avisar_de_lo_que_falta(
+            "beautifulsoup4",
+            "el HTML del correo se exporta sin limpiar, con las tablas de "
+            "maquetación, los símbolos de Wingdings y los inventos de Word dentro",
+        )
         # Sin bs4 se limpian igual los espacios, que es la mitad del problema.
         return html.replace("&nbsp;", " ").replace(NBSP, " ").translate(ANCHO_CERO)
 
-    sopa = BeautifulSoup(html, "lxml")
     _quitar_inventos_de_word(sopa)
     _parrafos_pegados_a_lineas(sopa)
     _traducir_simbolos(sopa)
@@ -475,10 +616,19 @@ def _de_html(html: str, con_imagenes: bool = False) -> str | None:
     `html2text` es opcional: sin él se usa el texto plano, que sale peor pero
     sale. No se quiere que la herramienta entera dependa de una biblioteca que
     solo hace falta para un comando.
+
+    Devolver `None` es lo que le dice a `cuerpo_a_markdown` que se caiga al
+    texto plano —el nivel 2 de la cabecera—, y de eso se avisa: el usuario no
+    tiene otra forma de saber por qué su archivo salió sin negritas ni tablas.
     """
     try:
         import html2text
     except ImportError:
+        _avisar_de_lo_que_falta(
+            "html2text",
+            "el cuerpo se exporta desde el texto plano del correo y se pierden "
+            "las negritas, las listas, los enlaces, las tablas y las imágenes",
+        )
         return None
 
     conversor = html2text.HTML2Text()

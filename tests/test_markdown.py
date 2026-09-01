@@ -11,6 +11,7 @@ from datetime import datetime
 
 import pytest
 
+from buzon import markdown
 from buzon.markdown import (
     NBSP,
     a_markdown,
@@ -725,3 +726,251 @@ class TestTablasQueNoCabenEnMarkdown:
         # entero con un ValueError.
         html = "<table><tr><td><table><tr><td>dentro</td></tr></table></td></tr></table>"
         assert "dentro" in limpiar_html(html)
+
+
+def sin_bibliotecas(monkeypatch: pytest.MonkeyPatch, *nombres: str) -> None:
+    """Hace como si esas bibliotecas no estuvieran instaladas.
+
+    Se interviene `__import__` y no `sys.modules` porque es lo que de verdad
+    pasa en la máquina de un usuario que no las instaló: el `import` de dentro
+    de la función lanza `ImportError`. Vale aunque el módulo ya esté cargado por
+    otro test, que es justo lo que hace falta aquí.
+    """
+    import builtins
+
+    autentico = builtins.__import__
+
+    def importar(nombre: str, *args: object, **kw: object) -> object:
+        if nombre.split(".")[0] in nombres:
+            raise ImportError(f"simulado: aquí no hay {nombre}")
+        return autentico(nombre, *args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(builtins, "__import__", importar)
+
+
+def sin_lxml(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simula el caso raro y real: `bs4` instalado pero `lxml` no.
+
+    No se puede simular escondiendo el módulo `lxml`: quien lo importa es `bs4`
+    al registrar sus analizadores, y eso ya pasó al cargarse. Se interviene un
+    escalón más abajo, en **el registro de analizadores de bs4**, que es
+    exactamente lo que queda vacío de "lxml" en una máquina sin lxml. A partir
+    de ahí es bs4 quien lanza su `FeatureNotFound` de verdad —la que hereda de
+    `ValueError` y no de `ImportError`—, y no una imitación nuestra.
+    """
+    bs4 = pytest.importorskip("bs4")
+    registro = bs4.builder_registry
+    autentico = registro.lookup
+
+    def buscar(*analizadores: str) -> object:
+        if "lxml" in analizadores:
+            return None  # como si nunca se hubiera registrado
+        return autentico(*analizadores)
+
+    monkeypatch.setattr(registro, "lookup", buscar)
+    monkeypatch.setattr(markdown, "_parser_elegido", None)
+
+
+class TestSinLxml:
+    """`bs4` instalado y `lxml` no: eso reventaba el comando entero.
+
+    `BeautifulSoup(html, "lxml")` lanza `bs4.FeatureNotFound`, que **hereda de
+    `ValueError`**: el `except ImportError` que envolvía al `from bs4 import ...`
+    no la veía y `buzon md` se caía con un rastro de pila en la cara.
+    """
+
+    def test_se_elige_el_analizador_de_la_estandar(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sin_lxml(monkeypatch)
+        assert markdown._mejor_parser() == "html.parser"
+
+    def test_el_analizador_se_decide_una_sola_vez(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Renegociarlo en cada llamada sería trabajo repetido y dejaría abierto
+        # que dos llamadas de la misma exportación usaran analizadores distintos.
+        sin_lxml(monkeypatch)
+        veces = 0
+        elegir = markdown._mejor_parser
+
+        def contando() -> str:
+            nonlocal veces
+            veces += 1
+            return elegir()
+
+        monkeypatch.setattr(markdown, "_mejor_parser", contando)
+        markdown.hacer_sopa("<p>a</p>")
+        markdown.hacer_sopa("<p>b</p>")
+        assert veces == 2  # se llama siempre...
+        assert markdown._parser_elegido == "html.parser"  # ...pero solo negocia una
+
+    def test_no_revienta_y_el_html_se_sigue_limpiando(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sin_lxml(monkeypatch)
+        salida = limpiar_html("<p>Buen&nbsp;día<o:p>&nbsp;</o:p></p>")
+        assert "&nbsp;" not in salida and NBSP not in salida
+        assert "o:p" not in salida
+        assert "Buen día" in salida
+
+    def test_la_limpieza_de_verdad_sigue_entera(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Lo que importa no es que no lance: es que el nivel de salida sea el
+        # mismo. Con `html.parser` se deshace la firma, se traduce el Wingdings
+        # y la tabla de datos sobrevive, igual que con lxml.
+        sin_lxml(monkeypatch)
+        assert "<table" not in limpiar_html(TestTablaDeFirma.FIRMA).lower()
+        assert "➔" in limpiar_html('<span style="font-family:Wingdings">à</span>')
+        datos = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
+        assert "<table" in limpiar_html(datos).lower()
+
+    def test_el_markdown_sale_igual_de_legible(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        html = '<p>Ver <b>el informe</b> en <a href="https://ejemplo.pe">el enlace</a>.</p>'
+        con_lxml = cuerpo_a_markdown(hacer(), html=html)
+        sin_lxml(monkeypatch)
+        assert cuerpo_a_markdown(hacer(), html=html) == con_lxml
+
+    def test_no_se_avisa_de_lo_que_no_cambia_el_resultado(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # Avisar de algo que no empeora la salida enseña a ignorar los avisos.
+        sin_lxml(monkeypatch)
+        markdown.olvidar_avisos()
+        limpiar_html("<p>hola</p>")
+        assert capsys.readouterr().err == ""
+
+
+class TestAvisoDeLoQueFalta:
+    """Degradar en silencio dejaba al usuario sin saber por qué salía peor."""
+
+    @pytest.fixture(autouse=True)
+    def _sin_memoria_de_avisos(self):
+        # La bandera vive en el módulo y dura toda la ejecución: sin limpiarla,
+        # el primer test que avise dejaría mudos a los demás.
+        markdown.olvidar_avisos()
+        yield
+        markdown.olvidar_avisos()
+
+    def test_sin_html2text_se_dice_que_falta_y_como_instalarlo(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        sin_bibliotecas(monkeypatch, "html2text")
+        cuerpo_a_markdown(hacer(), html="<p>algo</p>")
+        aviso = capsys.readouterr().err
+        assert "html2text" in aviso
+        assert 'pip install "buzon[md]"' in aviso
+        # Accionable: dice también qué se está perdiendo.
+        assert "texto plano" in aviso
+
+    def test_sin_bs4_tambien(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        sin_bibliotecas(monkeypatch, "bs4")
+        limpiar_html("<p>algo</p>")
+        aviso = capsys.readouterr().err
+        assert "beautifulsoup4" in aviso
+        assert 'pip install "buzon[md]"' in aviso
+
+    def test_el_aviso_va_por_stderr_y_nunca_por_la_salida(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # `buzon md ID > pase.md` manda la salida estándar al archivo: un aviso
+        # ahí acabaría dentro del Markdown, encima del bloque YAML.
+        sin_bibliotecas(monkeypatch, "bs4", "html2text")
+        texto = a_markdown(hacer(), html="<p>algo</p>")
+        capturado = capsys.readouterr()
+        assert capturado.out == ""
+        assert "beautifulsoup4" in capturado.err and "html2text" in capturado.err
+        assert "aviso" not in texto
+
+    def test_se_avisa_una_sola_vez_aunque_se_exporten_muchos_correos(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # Exportar una carpeta entera repetiría el aviso por cada correo, y eso
+        # ya no es un aviso: es ruido.
+        sin_bibliotecas(monkeypatch, "html2text")
+        for _ in range(5):
+            cuerpo_a_markdown(hacer(), html="<p>algo</p>")
+        assert capsys.readouterr().err.count("html2text") == 1
+
+    def test_cada_biblioteca_avisa_por_su_cuenta(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        sin_bibliotecas(monkeypatch, "bs4", "html2text")
+        cuerpo_a_markdown(hacer(), html="<p>algo</p>")
+        aviso = capsys.readouterr().err
+        assert aviso.count("aviso:") == 2
+
+    def test_olvidar_avisos_los_vuelve_a_permitir(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        sin_bibliotecas(monkeypatch, "bs4")
+        limpiar_html("<p>algo</p>")
+        markdown.olvidar_avisos()
+        limpiar_html("<p>algo</p>")
+        assert capsys.readouterr().err.count("beautifulsoup4") == 2
+
+
+class TestDegradacionUtil:
+    """Sin las bibliotecas la salida es peor, pero tiene que seguir sirviendo.
+
+    El listón no es "no lanza una excepción": es que el archivo exportado siga
+    siendo un Markdown legible, con su cabecera rastreable y el texto del correo
+    dentro. Es lo único que justifica que las dependencias sean opcionales.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _sin_memoria_de_avisos(self):
+        markdown.olvidar_avisos()
+        yield
+        markdown.olvidar_avisos()
+
+    CUERPO = "Estimado Oscar,\n\nel pase queda para el jueves.\n\nSaludos"
+
+    def test_sin_html2text_sale_el_texto_plano_recompuesto(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sin_bibliotecas(monkeypatch, "html2text")
+        salida = cuerpo_a_markdown(
+            hacer(cuerpo=self.CUERPO), html="<p>el pase queda para el <b>jueves</b></p>"
+        )
+        assert "el pase queda para el jueves." in salida
+        assert "<p>" not in salida  # ni rastro del HTML sin convertir
+
+    def test_sin_bs4_los_espacios_duros_se_limpian_igual(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sin_bibliotecas(monkeypatch, "bs4")
+        salida = limpiar_html(f"<p>Buen{NBSP}día&nbsp;a todos​</p>")
+        assert NBSP not in salida and "&nbsp;" not in salida and "​" not in salida
+        assert "Buen día a todos" in salida
+
+    def test_sin_ninguna_de_las_tres_el_archivo_sigue_valiendo(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sin_bibliotecas(monkeypatch, "bs4", "lxml", "html2text")
+        correo = hacer(cuerpo=self.CUERPO, tiene_adjuntos=True,
+                       adjuntos=(Adjunto("informe.pdf", 2048, 1),))
+        salida = a_markdown(correo, html="<p>lo que sea</p>")
+        # La cabecera YAML entera, que es lo que hace el archivo rastreable.
+        datos = cabecera(salida)
+        assert datos["asunto"] == '"Solicitud de pase"'
+        assert datos["id"].endswith("C70A0000")
+        assert "informe.pdf" in datos["adjuntos"]
+        # Y el cuerpo del correo, legible y sin etiquetas sueltas.
+        assert "\n# Solicitud de pase\n" in salida
+        assert "el pase queda para el jueves." in salida
+        assert "<p>" not in salida
+        assert salida.endswith("\n")
+
+    def test_sin_ninguna_el_hilo_se_sigue_cortando(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Las opciones del comando tienen que seguir haciendo lo que prometen.
+        sin_bibliotecas(monkeypatch, "bs4", "lxml", "html2text")
+        correo = hacer(cuerpo="mi respuesta\n\nDe: alguien\n\nlo anterior")
+        assert "lo anterior" not in a_markdown(correo, html="<p>x</p>", sin_hilo=True)
