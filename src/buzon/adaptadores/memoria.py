@@ -7,6 +7,11 @@ Existe para dos cosas:
 2. **Comprobar que la costura sirve.** Si este adaptador puede sustituir al de
    Outlook sin que el servicio ni la CLI se enteren, entonces el día que haga
    falta uno de Microsoft Graph tampoco habrá que tocarlas.
+
+Hay dos clases porque hay dos puertos: `BuzonEnMemoria` implementa
+`FuenteDeCorreo` y `RedactorEnMemoria` implementa `RedactorDeBorradores`. Un
+test que solo lee no necesita construir el segundo, igual que en producción un
+comando que solo lee no carga el adaptador que sabe escribir.
 """
 from __future__ import annotations
 
@@ -15,9 +20,10 @@ from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
+from ..cita import anteponer_html, anteponer_texto
 from ..consulta import Consulta, coincide
 from ..errores import CorreoNoEncontrado
-from ..modelos import Adjunto, Carpeta, Correo, Cuenta
+from ..modelos import Adjunto, Borrador, Carpeta, Correo, Cuenta, Modo, Redaccion
 
 
 class BuzonEnMemoria:
@@ -90,6 +96,15 @@ class BuzonEnMemoria:
             f"No hay ningún correo con el identificador {id_correo!r}."
         )
 
+    def anadir(self, correo: Correo) -> None:
+        """Mete un correo en el buzón después de haberlo construido.
+
+        Lo usa `RedactorEnMemoria` para dejar el borrador donde la fuente lo
+        encuentra, que es lo que pasa en Outlook: un borrador guardado es un
+        elemento más del buzón y `buzon ver` lo abre como cualquier otro.
+        """
+        self._correos.append(correo)
+
     def guardar_adjuntos(
         self,
         id_correo: str,
@@ -127,3 +142,155 @@ class BuzonEnMemoria:
             ) if adjunto.es_imagen else b"contenido de mentira"
             salida.append((adjunto, datos))
         return salida
+
+
+class RedactorEnMemoria:
+    """Implementa `RedactorDeBorradores` sin salir de la memoria.
+
+    Imita de Outlook lo único que hace falta para probar las reglas de arriba:
+    que `responder` construya la cita y conserve a quien estaba en el hilo, que
+    `responder a todos` sume la copia, que `reenviar` se lleve los adjuntos y
+    deje los destinatarios en blanco. **No** imita a Outlook: imita el contrato.
+
+    Se le pasa el mismo `BuzonEnMemoria` que usa la fuente porque responder
+    empieza por buscar el original, y así un identificador que no existe falla
+    aquí igual que fallaría contra Outlook.
+
+    Los borradores quedan en `self.borradores` y su cuerpo final en
+    `self.cuerpos`, que es lo que permite comprobar desde un test que el texto
+    escrito quedó **encima** de la cita y no en su lugar.
+    """
+
+    def __init__(
+        self,
+        buzon: BuzonEnMemoria | None = None,
+        carpeta: str = "Borradores",
+    ) -> None:
+        self._buzon = buzon or BuzonEnMemoria()
+        self._carpeta = carpeta
+        self.borradores: list[Borrador] = []
+        self.cuerpos: dict[str, str] = {}
+
+    def redactar(
+        self,
+        redaccion: Redaccion,
+        cuenta: str | None = None,
+    ) -> Borrador:
+        return self._guardar(
+            asunto=redaccion.asunto,
+            para=redaccion.para,
+            copia=redaccion.copia,
+            copia_oculta=redaccion.copia_oculta,
+            adjuntos=tuple(r.name for r in redaccion.adjuntos),
+            cuerpo=redaccion.cuerpo,
+            responde_a="",
+        )
+
+    def responder(
+        self,
+        id_correo: str,
+        redaccion: Redaccion,
+        modo: Modo = Modo.RESPONDER,
+    ) -> Borrador:
+        # Igual que en Outlook: si el original no está, no hay a qué responder.
+        original = self._buzon.obtener(id_correo, con_cuerpo=True)
+        citado = self._citar(original)
+        cuerpo = (
+            anteponer_html(f"<html><body>{citado}</body></html>", redaccion.cuerpo)
+            if redaccion.es_html
+            else anteponer_texto(citado, redaccion.cuerpo)
+        )
+        if modo is Modo.REENVIAR:
+            # Reenviar no hereda destinatarios —los pone quien reenvía— pero sí
+            # los adjuntos del original.
+            para = redaccion.para
+            copia: tuple[str, ...] = redaccion.copia
+            heredados = tuple(a.nombre for a in original.adjuntos)
+            prefijo = "RV: "
+        else:
+            hilo: tuple[str, ...] = (original.remitente,)
+            if modo is Modo.A_TODOS:
+                hilo += original.destinatarios
+                copia = _sin_repetir(original.copia + redaccion.copia)
+            else:
+                copia = redaccion.copia
+            para = _sin_repetir(hilo + redaccion.para)
+            heredados = ()
+            prefijo = "RE: "
+        asunto = redaccion.asunto or _con_prefijo(prefijo, original.asunto)
+        return self._guardar(
+            asunto=asunto,
+            para=para,
+            copia=copia,
+            copia_oculta=redaccion.copia_oculta,
+            adjuntos=heredados + tuple(r.name for r in redaccion.adjuntos),
+            cuerpo=cuerpo,
+            responde_a=original.id,
+        )
+
+    def _citar(self, original: Correo) -> str:
+        """La cita, con la forma mínima que tiene la de Outlook."""
+        return (
+            f"-----Mensaje original-----\n"
+            f"De: {original.remitente_nombre} <{original.remitente}>\n"
+            f"Asunto: {original.asunto}\n\n"
+            f"{original.cuerpo or ''}"
+        )
+
+    def _guardar(
+        self,
+        asunto: str,
+        para: tuple[str, ...],
+        copia: tuple[str, ...],
+        copia_oculta: tuple[str, ...],
+        adjuntos: tuple[str, ...],
+        cuerpo: str,
+        responde_a: str,
+    ) -> Borrador:
+        # Un identificador con la misma forma que los de Outlook: largo, y con
+        # los últimos ocho caracteres distintos entre sí, que es de donde sale
+        # el identificador corto.
+        id_ = "0" * 36 + f"{len(self.borradores) + 1:08X}"
+        borrador = Borrador(
+            id=id_,
+            asunto=asunto,
+            destinatarios=para,
+            copia=copia,
+            copia_oculta=copia_oculta,
+            carpeta=self._carpeta,
+            adjuntos=adjuntos,
+            responde_a=responde_a,
+        )
+        self.borradores.append(borrador)
+        self.cuerpos[id_] = cuerpo
+        # El borrador queda también en el buzón, como en Outlook: guardado es
+        # un elemento más, y se puede abrir con su identificador.
+        self._buzon.anadir(
+            Correo(
+                id=id_,
+                asunto=asunto,
+                remitente="",
+                remitente_nombre="",
+                destinatarios=para,
+                copia=copia,
+                recibido=None,
+                leido=True,
+                carpeta=self._carpeta,
+                tiene_adjuntos=bool(adjuntos),
+                cuerpo=cuerpo,
+            )
+        )
+        return borrador
+
+
+def _sin_repetir(direcciones: tuple[str, ...]) -> tuple[str, ...]:
+    vistos: dict[str, None] = {}
+    for direccion in direcciones:
+        if direccion.strip():
+            vistos.setdefault(direccion.strip(), None)
+    return tuple(vistos)
+
+
+def _con_prefijo(prefijo: str, asunto: str) -> str:
+    """No se encadenan "RE: RE: RE:", que es como se ven los hilos largos."""
+    return asunto if asunto.upper().startswith(prefijo.upper()) else prefijo + asunto

@@ -131,6 +131,10 @@ class CorreoFalso:
         # `Sender.GetExchangeUser()` es el camino que sí funciona en los
         # correos enviados, donde la propiedad MAPI del SMTP no está.
         self.Sender = RemitenteFalso(smtp_libreta)
+        # Las respuestas que se han creado a partir de este correo. Outlook no
+        # lleva esta cuenta; está aquí para que un test pueda mirar el elemento
+        # que devolvió `Reply()` y comprobar qué se escribió dentro.
+        self.respuestas: list[BorradorFalso] = []
         # Para probar que un elemento ilegible no corta el listado entero.
         self._revienta_en = revienta_en
 
@@ -139,6 +143,28 @@ class CorreoFalso:
         if revienta and nombre == revienta:
             raise RuntimeError(f"COM falló al leer {nombre}")
         return object.__getattribute__(self, nombre)
+
+    # -- lo que hace Outlook cuando se responde ---------------------------
+    #
+    # Las tres devuelven un elemento NUEVO y no tocan este. Es justo la razón
+    # por la que el adaptador las usa en vez de armar la respuesta a mano: la
+    # cita, los destinatarios del hilo y los adjuntos los pone Outlook.
+
+    def Reply(self) -> BorradorFalso:  # noqa: N802
+        return _respuesta_a(self, "RE: ", self.SenderEmailAddress)
+
+    def ReplyAll(self) -> BorradorFalso:  # noqa: N802
+        en_el_hilo = "; ".join(x for x in (self.SenderEmailAddress, self.To) if x)
+        respuesta = _respuesta_a(self, "RE: ", en_el_hilo)
+        respuesta.CC = self.CC  # responder a todos conserva la copia
+        return respuesta
+
+    def Forward(self) -> BorradorFalso:  # noqa: N802
+        reenvio = _respuesta_a(self, "RV: ", "")  # el "Para" lo pone quien reenvía
+        reenvio.Attachments = AdjuntosFalsos(
+            [self.Attachments.Item(i) for i in range(1, self.Attachments.Count + 1)]
+        )
+        return reenvio
 
 
 class ItemsFalsos:
@@ -239,9 +265,12 @@ class CuentaFalsa:
 
 class NamespaceFalso:
     def __init__(self, cuentas: list[CuentaFalsa],
-                 por_id: dict[str, Any] | None = None) -> None:
+                 por_id: dict[str, Any] | None = None,
+                 aplicacion: AplicacionFalsa | None = None) -> None:
         self.Accounts = ColeccionFalsa(cuentas)
         self._por_id = por_id or {}
+        # `Namespace.Application` es de donde el redactor saca `CreateItem`.
+        self.Application = aplicacion or AplicacionFalsa()
 
     def GetItemFromID(self, entry_id: str) -> Any:  # noqa: N802
         if entry_id not in self._por_id:
@@ -260,3 +289,146 @@ def adaptador_con(namespace: NamespaceFalso) -> Any:
     adaptador = OutlookCOM()
     adaptador._ns = namespace
     return adaptador
+
+
+def redactor_con(namespace: NamespaceFalso) -> Any:
+    """Un `RedactorOutlook` que habla con el Outlook de mentira.
+
+    El mismo truco que `adaptador_con`, y por el mismo motivo: los dos
+    adaptadores abren la sesión MAPI una sola vez y la guardan, así que basta
+    con ponérsela ya hecha.
+    """
+    from buzon.adaptadores.outlook_borradores import RedactorOutlook
+
+    redactor = RedactorOutlook()
+    redactor._ns = namespace
+    return redactor
+
+
+# -- el lado que redacta -----------------------------------------------------
+#
+# Lo que sigue imita lo justo para que `outlook_borradores` funcione sin
+# Outlook: `CreateItem` cuelga de la aplicación, `Reply`/`ReplyAll`/`Forward`
+# devuelven un elemento NUEVO con la cita ya puesta, y `Save` es lo que le da
+# un `EntryID` al borrador. Igual que arriba, no es un simulador: es lo justo
+# para poder comprobar nuestras reglas.
+
+OL_CORREO = 0
+"""`olMailItem`, el argumento de `CreateItem`."""
+
+
+class AdjuntosFalsos:
+    """Imita `item.Attachments`, que además de leerse admite `Add`."""
+
+    def __init__(self, elementos: list[AdjuntoFalso] | None = None) -> None:
+        self._elementos = list(elementos or [])
+        self.rutas_anadidas: list[str] = []
+        self.revienta = False
+
+    @property
+    def Count(self) -> int:  # noqa: N802
+        return len(self._elementos)
+
+    def Item(self, i: int) -> AdjuntoFalso:  # noqa: N802
+        return self._elementos[i - 1]
+
+    def Add(self, ruta: str) -> AdjuntoFalso:  # noqa: N802
+        if self.revienta:
+            raise RuntimeError("el archivo está abierto en otro programa")
+        self.rutas_anadidas.append(str(ruta))
+        adjunto = AdjuntoFalso(str(ruta).replace("/", "\\").rsplit("\\", 1)[-1])
+        self._elementos.append(adjunto)
+        return adjunto
+
+
+class BorradorFalso:
+    """El `MailItem` nuevo que devuelven `CreateItem`, `Reply` y compañía.
+
+    Hay dos detalles del original que sí se imitan porque el adaptador depende
+    de ellos: **el `EntryID` no existe hasta después de `Save()`** —hasta ahí el
+    elemento solo está en memoria— y `Send` **no se usa nunca**, así que aquí
+    revienta a propósito: si algún día alguien lo llama, se entera un test antes
+    que un destinatario.
+    """
+
+    def __init__(
+        self,
+        asunto: str = "",
+        cuerpo: str = "",
+        html: str = "",
+        para: str = "",
+        copia: str = "",
+        adjuntos: list[AdjuntoFalso] | None = None,
+        carpeta: str = "Borradores",
+        entry_id: str = "",
+        revienta_al_guardar: bool = False,
+    ) -> None:
+        self.Class = OL_MAIL
+        self.Subject = asunto
+        self.To = para
+        self.CC = copia
+        self.BCC = ""
+        self.Body = cuerpo
+        self.HTMLBody = html
+        self.Attachments = AdjuntosFalsos(adjuntos)
+        self.SendUsingAccount: Any = None
+        self.Parent = CarpetaFalsa(carpeta)
+        self.EntryID = ""
+        self.guardado = False
+        self._entry_id = entry_id or ("F" * 36 + f"{id(self):08X}")
+        self._revienta_al_guardar = revienta_al_guardar
+
+    def Save(self) -> None:  # noqa: N802
+        if self._revienta_al_guardar:
+            raise RuntimeError("el buzón no está disponible")
+        self.guardado = True
+        # Como en Outlook: el identificador aparece al guardar, no antes.
+        self.EntryID = self._entry_id
+
+    def Send(self) -> None:  # noqa: N802
+        raise AssertionError(
+            "Se llamó a Send(). Este programa no envía correo: si un test llega "
+            "aquí, la garantía de outlook_borradores está rota."
+        )
+
+    def Delete(self) -> None:  # noqa: N802
+        raise AssertionError("Se llamó a Delete(). Este programa no borra nada.")
+
+    def Display(self) -> None:  # noqa: N802
+        raise AssertionError("Se llamó a Display(). Eso marcaría el correo como leído.")
+
+
+class AplicacionFalsa:
+    """Imita `Namespace.Application`, que es de donde sale `CreateItem`."""
+
+    def __init__(self) -> None:
+        self.creados: list[BorradorFalso] = []
+
+    def CreateItem(self, tipo: int) -> BorradorFalso:  # noqa: N802
+        if tipo != OL_CORREO:
+            raise RuntimeError(f"esto no sabe crear elementos de tipo {tipo}")
+        nuevo = BorradorFalso()
+        self.creados.append(nuevo)
+        return nuevo
+
+
+def _respuesta_a(original: CorreoFalso, prefijo: str, para: str) -> BorradorFalso:
+    """La cita que arma Outlook, reducida a lo que se puede comprobar.
+
+    Lo que importa del original no es el formato exacto —ese lo pone el Outlook
+    de cada uno— sino que **venga algo citado**, para que el test pueda
+    comprobar que el texto escrito queda encima y no en su lugar.
+    """
+    citado = (
+        f"\r\n-----Mensaje original-----\r\n"
+        f"De: {original.SenderName}\r\n"
+        f"Asunto: {original.Subject}\r\n\r\n{original.Body}"
+    )
+    nueva = BorradorFalso(
+        asunto=f"{prefijo}{original.Subject}",
+        cuerpo=citado,
+        html=f"<html><head></head><body><p>{citado}</p></body></html>",
+        para=para,
+    )
+    original.respuestas.append(nueva)
+    return nueva

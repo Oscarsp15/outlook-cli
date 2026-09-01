@@ -31,25 +31,29 @@ destino. Ver `_nombre_seguro` y la comprobación de contención al guardar.
 Este adaptador no llama a `Send`, `Delete`, `Save`, `Move`, `Copy` ni
 `Display`. Leer las propiedades de un correo —incluido el cuerpo— **no lo marca
 como leído**; abrirlo con `Display` sí lo haría, y por eso no se usa.
+
+Redactar un borrador exige `Save`, así que no se hace aquí: vive en
+`outlook_borradores`, que es un módulo aparte con su propio contrato. Ver
+`protocolo.py` para por qué son dos puertos y no uno.
+
+La conexión con Outlook y la resolución de cuentas son las mismas para los dos
+adaptadores y están en `_comun`, no duplicadas.
 """
 from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from ..consulta import Consulta, coincide, construir_filtro, necesita_cuerpo
-from ..errores import (
-    CarpetaNoEncontrada,
-    CorreoNoEncontrado,
-    CuentaNoEncontrada,
-    OutlookNoDisponible,
-)
+from ..errores import CarpetaNoEncontrada, CorreoNoEncontrado, CuentaNoEncontrada
 from ..modelos import Adjunto, Carpeta, Correo, Cuenta
 from ..nombres import ajustar_a_la_ruta, dentro_de, nombre_seguro, sin_repetir
+from ._comun import buscar_cuenta, conectar, listar_cuentas
+from ._comun import sesion_com as _com
+from ._comun import texto as _texto
 
 log = logging.getLogger(__name__)
 
@@ -97,11 +101,6 @@ def _lista_de_personas(item: Any, campo: str) -> tuple[str, ...]:
     return tuple(vistos)
 
 
-def _texto(valor: Any) -> str:
-    """COM devuelve `None` por cualquier propiedad vacía."""
-    return "" if valor is None else str(valor)
-
-
 def _fecha(valor: Any) -> datetime | None:
     """Convierte la fecha de COM a una `datetime` ingenua en hora local.
 
@@ -124,22 +123,6 @@ def _fecha(valor: Any) -> datetime | None:
             return None
 
 
-@contextmanager
-def _com() -> Iterator[None]:
-    """Arranca y apaga COM para este hilo.
-
-    `pywin32` suele arrancarlo solo, pero dejarlo explícito evita sorpresas si
-    algún día esto se llama desde un hilo que no es el principal.
-    """
-    import pythoncom
-
-    pythoncom.CoInitialize()
-    try:
-        yield
-    finally:
-        pythoncom.CoUninitialize()
-
-
 class OutlookCOM:
     """Lee el perfil de Outlook que ya está configurado en esta máquina.
 
@@ -153,59 +136,23 @@ class OutlookCOM:
     # -- conexión ---------------------------------------------------------
 
     def _namespace(self) -> Any:
-        if self._ns is not None:
-            return self._ns
-        try:
-            import win32com.client
-        except ImportError as exc:  # pragma: no cover - depende del entorno
-            raise OutlookNoDisponible(
-                "Falta pywin32, que es lo que permite hablar con Outlook.",
-                sugerencia="Instálalo con: pip install pywin32",
-            ) from exc
-        try:
-            app = win32com.client.Dispatch("Outlook.Application")
-            self._ns = app.GetNamespace("MAPI")
-        except Exception as exc:
-            raise OutlookNoDisponible(
-                f"No se pudo abrir Outlook: {exc}"
-            ) from exc
+        """La sesión MAPI, abierta una sola vez y reutilizada.
+
+        Se guarda en el objeto porque abrirla cuesta —arranca Outlook si estaba
+        cerrado— y porque así los tests pueden poner un `Namespace` de mentira
+        sin parchear el módulo.
+        """
+        if self._ns is None:
+            self._ns = conectar()
         return self._ns
 
     # -- cuentas y carpetas ----------------------------------------------
 
     def cuentas(self) -> list[Cuenta]:
-        ns = self._namespace()
-        salida = []
-        for i in range(1, ns.Accounts.Count + 1):
-            cuenta = ns.Accounts.Item(i)
-            salida.append(
-                Cuenta(
-                    nombre=_texto(cuenta.DisplayName),
-                    correo=_texto(cuenta.SmtpAddress),
-                )
-            )
-        return salida
+        return listar_cuentas(self._namespace())
 
     def _cuenta_com(self, cuenta: str | None) -> Any:
-        """Encuentra la cuenta por correo o por nombre, sin distinguir mayúsculas."""
-        ns = self._namespace()
-        if ns.Accounts.Count == 0:
-            raise CuentaNoEncontrada("Outlook no tiene ninguna cuenta configurada.")
-        if cuenta is None:
-            return ns.Accounts.Item(1)
-        aguja = cuenta.strip().lower()
-        for i in range(1, ns.Accounts.Count + 1):
-            actual = ns.Accounts.Item(i)
-            if aguja in (
-                _texto(actual.SmtpAddress).lower(),
-                _texto(actual.DisplayName).lower(),
-            ):
-                return actual
-        disponibles = ", ".join(str(c) for c in self.cuentas())
-        raise CuentaNoEncontrada(
-            f"No hay ninguna cuenta que coincida con {cuenta!r}. "
-            f"Hay estas: {disponibles}"
-        )
+        return buscar_cuenta(self._namespace(), cuenta)
 
     def _raiz(self, cuenta: str | None) -> Any:
         cuenta_com = self._cuenta_com(cuenta)

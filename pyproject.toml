@@ -19,7 +19,26 @@ dependencies = [
 [project.optional-dependencies]
 # pywin32 solo hace falta en Windows: es lo que habla con Outlook.
 windows = ["pywin32>=306"]
-dev = ["pytest>=7.4", "pytest-cov>=4.1", "ruff>=0.1", "mypy>=1.7"]
+# Estas tres son solo para `buzon md`, y son opcionales a propósito: quien lista
+# y lee correo no tiene por qué cargar con un árbol de dependencias —lxml trae
+# binarios compilados— que solo hace falta para exportar. `markdown.py` las
+# importa dentro de las funciones y degrada solo si no están, avisando por
+# stderr de qué se pierde. Sin ellas el comando sigue funcionando: sin html2text
+# el cuerpo sale del texto plano, sin negritas ni listas ni tablas; sin bs4 el
+# HTML ni siquiera se limpia y salen dentro las tablas de maquetación y los
+# inventos de Word. lxml es aparte: si falta, bs4 usa `html.parser` de la
+# estándar y el resultado es el mismo, solo que más lento y menos tolerante con
+# el HTML mal cerrado que manda Outlook; por eso está aquí y no se echa de menos.
+#
+# Los mínimos: beautifulsoup4 4.12 es la primera con `find_all(string=...)` ya
+# asentado y sin los avisos de la 4.9; lxml 5.0 es la primera con ruedas para
+# 3.12+, que es el intérprete que se va a encontrar; html2text 2020.1.16 es la
+# primera que respeta `body_width = 0` sin recortar las líneas por su cuenta.
+md = ["beautifulsoup4>=4.12", "lxml>=5.0", "html2text>=2020.1.16"]
+# `buzon[md]` y no las tres repetidas: así los mínimos se escriben en un solo
+# sitio y no se desincronizan. Los tests las necesitan para ejercitar el camino
+# bueno; el degradado lo simulan con monkeypatch, sin desinstalar nada.
+dev = ["pytest>=7.4", "pytest-cov>=4.1", "ruff>=0.1", "mypy>=1.7", "buzon[md]"]
 
 [project.scripts]
 buzon = "buzon.cli:app"
@@ -76,4 +95,10 @@ follow_imports = "skip"
 [[tool.mypy.overrides]]
 # El adaptador manipula objetos COM, que son `Any` por naturaleza.
 module = "buzon.adaptadores.outlook_com"
+disallow_any_expr = false
+
+[[tool.mypy.overrides]]
+# Lo mismo para el adaptador que redacta borradores y para la fontanería que
+# los dos comparten: un `MailItem` de COM no tiene tipos que mypy pueda ver.
+module = ["buzon.adaptadores.outlook_borradores", "buzon.adaptadores._comun"]
 disallow_any_expr = false

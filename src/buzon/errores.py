@@ -48,6 +48,34 @@ class ErrorDeConfiguracion(ErrorDeBuzon):
     pass
 
 
+class RedaccionNoDisponible(ErrorDeBuzon):
+    """Se pidió un borrador a un `Servicio` que se armó solo para leer."""
+
+    sugerencia = (
+        "Es un fallo de montaje, no algo que puedas arreglar desde la línea de "
+        "comandos: el servicio se construyó sin un RedactorDeBorradores."
+    )
+
+
+class BorradorInvalido(ErrorDeBuzon):
+    """Lo que se pidió redactar no llega a ser un borrador."""
+
+
+class AdjuntoNoValido(ErrorDeBuzon):
+    """El archivo a adjuntar no sirve: no está, no es un archivo, o pesa demasiado."""
+
+    sugerencia = "Comprueba la ruta con: dir <ruta>"
+
+
+class BorradorNoGuardado(ErrorDeBuzon):
+    """Outlook aceptó el borrador pero no pudo dejarlo guardado."""
+
+    sugerencia = (
+        "Comprueba que Outlook sigue abierto y que la cuenta tiene el buzón "
+        "sincronizado. Si acabas de cerrarlo, ábrelo y repite el comando."
+    )
+
+
 class RutaDemasiadoLarga(ErrorDeBuzon):
     sugerencia = (
         "Windows corta las rutas en 260 caracteres y la interfaz de Outlook "

@@ -9,7 +9,7 @@ from datetime import datetime
 
 import pytest
 
-from buzon.adaptadores.memoria import BuzonEnMemoria
+from buzon.adaptadores.memoria import BuzonEnMemoria, RedactorEnMemoria
 from buzon.modelos import Adjunto, Correo
 from buzon.servicio import Servicio
 
@@ -67,6 +67,19 @@ def buzon(correos: list[Correo]) -> BuzonEnMemoria:
 
 
 @pytest.fixture
-def servicio(buzon: BuzonEnMemoria, tmp_path) -> Servicio:
+def redactor(buzon: BuzonEnMemoria) -> RedactorEnMemoria:
+    # Comparte el buzón con la fuente porque responder empieza por buscar el
+    # original, y porque un borrador guardado queda dentro del buzón.
+    return RedactorEnMemoria(buzon)
+
+
+@pytest.fixture
+def servicio(
+    buzon: BuzonEnMemoria, redactor: RedactorEnMemoria, tmp_path
+) -> Servicio:
     # El recordatorio va a un directorio temporal para no pisar el del usuario.
-    return Servicio(buzon, recordatorio=tmp_path / "ultima-busqueda.json")
+    return Servicio(
+        buzon,
+        recordatorio=tmp_path / "ultima-busqueda.json",
+        redactor=redactor,
+    )

@@ -3,24 +3,68 @@
 1. El nombre de un adjunto lo eligió quien mandó el correo. Si se usa tal cual
    para escribir un archivo, un nombre como ``..\\..\\algo.dll`` escribe fuera
    de la carpeta que pidió el usuario.
-2. El programa prometió no escribir en el buzón. Esa promesa tiene que ser
+2. El programa prometió no mandar ni destruir nada. Esa promesa tiene que ser
    comprobable, no un comentario.
 
-Estos tests no necesitan Outlook: `outlook_com` importa COM de forma perezosa,
-así que el módulo se puede cargar en cualquier máquina.
+## Por qué la segunda garantía son dos
+
+Al principio era una sola: *ningún módulo llama a `Send`, `Delete`, `Save`,
+`Move`, `Copy` ni `Display`*, y con eso "esto no toca tu buzón" quedaba
+demostrado sobre el árbol sintáctico de un único archivo.
+
+Redactar borradores rompió esa frase, porque crear un borrador **obliga** a
+llamar a `Save()`. Había dos salidas. Una era quitar `Save` de la lista de
+prohibidos y dejar que cualquier módulo pudiera guardar: eso habría cambiado una
+propiedad comprobada por una promesa de palabra. La otra, la que se tomó, es
+partir la garantía en dos, cada una con su módulo y su test:
+
+* `outlook_com` **lee** y no llama a `Send`, `Delete`, `Save`, `Move`, `Copy`
+  ni `Display`. Es el módulo por el que pasa todo lo que se muestra.
+* `outlook_borradores` **guarda** —puede llamar a `Save`— y sigue sin poder
+  llamar a `Send`, `Delete`, `Move`, `Copy` ni `Display`. Es el único sitio del
+  programa donde aparece un `Save`, y hay un test que recorre el paquete entero
+  para comprobarlo.
+
+Lo que se gana es que la pregunta que importa —"¿puede este programa mandar un
+correo sin que yo lo vea?"— se sigue respondiendo leyendo tres tests, y no
+auditando el repositorio cada vez que alguien toca un adaptador.
+
+Estos tests no necesitan Outlook: los adaptadores importan COM de forma
+perezosa, así que los módulos se pueden cargar en cualquier máquina.
 """
 from __future__ import annotations
 
 import ast
 import inspect
 from pathlib import Path
+from types import ModuleType
 from typing import ClassVar
 
 import pytest
 
-from buzon.adaptadores import outlook_com
+import buzon
+from buzon.adaptadores import _comun, outlook_borradores, outlook_com
 from buzon.nombres import nombre_seguro as _nombre_seguro
 from buzon.nombres import sin_repetir as _sin_repetir
+
+
+def llamadas_de(modulo: ModuleType) -> set[str]:
+    """Los métodos que ese módulo llama: de ``x.Algo()`` se queda con "Algo".
+
+    Se mira el árbol sintáctico y no el texto para que un comentario, un
+    docstring o el nombre de un test que mencionen `Send` —este archivo, sin ir
+    más lejos— no cuenten como una llamada.
+    """
+    return {
+        nodo.func.attr
+        for nodo in ast.walk(ast.parse(inspect.getsource(modulo)))
+        if isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Attribute)
+    }
+
+
+def modulos_del_paquete() -> list[Path]:
+    """Todos los .py de `buzon`, para poder preguntarle algo al programa entero."""
+    return sorted(Path(buzon.__file__).parent.rglob("*.py"))
 
 
 class TestNombreDeAdjunto:
@@ -139,3 +183,101 @@ class TestContratoDeSoloLectura:
         fuente = inspect.getsource(outlook_com.OutlookCOM.guardar_adjuntos)
         assert "SaveAsFile" in fuente
         assert ".Save()" not in fuente
+
+
+class TestContratoDelRedactor:
+    """La otra mitad: se puede guardar un borrador, no se puede mandar.
+
+    Ver la explicación de arriba para por qué la garantía está partida en dos.
+    La lista de prohibidos es la misma de siempre menos `Save`, que es
+    exactamente la capacidad que este módulo tiene y el otro no.
+    """
+
+    PROHIBIDOS: ClassVar[set[str]] = {
+        "Send", "Delete", "Move", "Copy",
+        "Display", "Close", "SaveAs", "ClearConversationIndex", "MarkAsTask",
+    }
+
+    def test_el_redactor_no_manda_ni_destruye_nada(self) -> None:
+        infracciones = llamadas_de(outlook_borradores) & self.PROHIBIDOS
+        assert not infracciones, (
+            f"El redactor llama a {infracciones}. Puede crear borradores y "
+            "nada más: mandarlos o borrarlos lo decide una persona en Outlook."
+        )
+
+    def test_y_lo_que_si_puede_es_guardar(self) -> None:
+        # La otra cara del test: si un día alguien "arregla" esto quitando el
+        # Save, la capacidad se pierde en silencio y esto lo dice.
+        assert "Save" in llamadas_de(outlook_borradores)
+
+    def test_tampoco_asigna_nada_que_mande_el_correo(self) -> None:
+        """En COM, marcar un elemento como enviado también es una asignación."""
+        arbol = ast.parse(inspect.getsource(outlook_borradores))
+        asignados = {
+            destino.attr
+            for nodo in ast.walk(arbol)
+            if isinstance(nodo, ast.Assign)
+            for destino in nodo.targets
+            if isinstance(destino, ast.Attribute)
+        }
+        assert not asignados & {"Sent", "DeferredDeliveryTime", "UnRead"}
+
+    def test_la_fontaneria_compartida_tampoco_escribe(self) -> None:
+        """`_comun` lo usan los dos adaptadores, incluido el que promete no escribir.
+
+        Si la escritura se colara aquí, el test de `outlook_com` seguiría en
+        verde y la garantía estaría rota por la puerta de atrás.
+        """
+        assert not llamadas_de(_comun) & (self.PROHIBIDOS | {"Save"})
+
+    def test_ningun_otro_modulo_del_programa_guarda(self) -> None:
+        """`Save` aparece en un solo archivo, y se sabe en cuál.
+
+        Este es el que de verdad sostiene la garantía: los otros comprueban dos
+        módulos concretos, y este pregunta por el paquete entero, así que cubre
+        también el módulo que alguien escriba mañana.
+        """
+        culpables = []
+        for ruta in modulos_del_paquete():
+            if ruta.name == "outlook_borradores.py":
+                continue
+            arbol = ast.parse(ruta.read_text(encoding="utf-8"))
+            llamadas = {
+                nodo.func.attr
+                for nodo in ast.walk(arbol)
+                if isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Attribute)
+            }
+            if llamadas & (self.PROHIBIDOS | {"Save"}):
+                culpables.append(ruta.name)
+        assert not culpables, (
+            f"{culpables} llaman a algo que modifica el buzón. Guardar un "
+            "borrador es cosa de outlook_borradores.py, y solo suya."
+        )
+
+
+class TestLosDosPuertos:
+    """Que estén separados no es un detalle de organización: es la garantía."""
+
+    def test_la_fuente_de_correo_no_sabe_redactar(self) -> None:
+        from buzon.protocolo import FuenteDeCorreo
+
+        metodos = {m for m in dir(FuenteDeCorreo) if not m.startswith("_")}
+        assert "redactar" not in metodos
+        assert "responder" not in metodos
+
+    def test_el_redactor_no_sabe_mandar(self) -> None:
+        from buzon.protocolo import RedactorDeBorradores
+
+        metodos = {m for m in dir(RedactorDeBorradores) if not m.startswith("_")}
+        assert metodos == {"redactar", "responder"}
+
+    def test_un_servicio_sin_redactor_no_puede_redactar(self) -> None:
+        """Escribir es una pieza que se añade, no algo que venga puesto."""
+        from buzon.adaptadores.memoria import BuzonEnMemoria
+        from buzon.errores import RedaccionNoDisponible
+        from buzon.modelos import Redaccion
+        from buzon.servicio import Servicio
+
+        servicio = Servicio(BuzonEnMemoria())
+        with pytest.raises(RedaccionNoDisponible):
+            servicio.redactar(Redaccion(cuerpo="hola", para=("a@contoso.com.pe",)))

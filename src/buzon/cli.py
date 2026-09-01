@@ -20,13 +20,14 @@ from pathlib import Path
 from typing import ParamSpec, TypeVar
 
 import typer
+from rich.text import Text
 
 from . import markdown
 from . import presentacion as vista
 from .config import Config, cargar
 from .consulta import Campo, Consulta
 from .errores import ErrorDeBuzon
-from .modelos import Adjunto
+from .modelos import Adjunto, Borrador, Modo, Redaccion
 from .servicio import Servicio
 
 P = ParamSpec("P")
@@ -50,6 +51,20 @@ OPT_LIMITE = typer.Option(None, "--limite", "-n", help="Cuántos correos como mu
 OPT_DESDE = typer.Option(None, "--desde", help="Fecha (2026-08-01) o antigüedad (7d, 2s, 1m).")
 OPT_HASTA = typer.Option(None, "--hasta", help="Fecha o antigüedad, como --desde.")
 OPT_NO_LEIDOS = typer.Option(False, "--no-leidos", help="Solo los que están sin leer.")
+
+# Las que comparten `redactar` y `responder`. Se llaman igual en los dos a
+# propósito: quien aprendió uno no debería tener que volver a abrir la ayuda
+# para usar el otro.
+OPT_CUERPO = typer.Option(None, "--cuerpo", "-b", help="El texto del mensaje.")
+OPT_ARCHIVO = typer.Option(
+    None, "--archivo", "-F", help="Archivo del que sacar el cuerpo."
+)
+OPT_HTML = typer.Option(
+    False, "--html", help="El cuerpo ya viene en HTML: se pasa tal cual."
+)
+OPT_ADJUNTAR = typer.Option(
+    [], "--adjuntar", "-a", help="Ruta de un archivo a adjuntar. Repetible."
+)
 
 _RELATIVA = re.compile(r"^(\d+)\s*([dsmDSM])$")
 _UNIDADES = {"d": 1, "s": 7, "m": 30}
@@ -75,15 +90,124 @@ def _fecha(texto: str | None, etiqueta: str) -> datetime | None:
     )
 
 
-def _servicio() -> Servicio:
+def _direcciones(valores: list[str]) -> tuple[str, ...]:
+    """Junta los destinatarios escritos de las dos formas en que la gente escribe.
+
+    ``-p ana@contoso.com.pe -p luis@contoso.com.pe`` sale de escribirlo a mano;
+    ``-p "ana@contoso.com.pe, luis@contoso.com.pe"`` sale de copiar y pegar de
+    otro sitio. Admitir solo una de las dos habría convertido la segunda en un
+    destinatario llamado "ana@contoso.com.pe, luis@contoso.com.pe" que Outlook
+    no resuelve y que solo se descubre al abrir el borrador.
+
+    Se admite también el punto y coma porque es lo que devuelve Outlook al
+    copiar una lista de destinatarios desde el propio correo. Y se quitan los
+    repetidos conservando el orden: la misma dirección dos veces en el "Para"
+    queda mal y no añade nada.
+    """
+    vistas: dict[str, None] = {}
+    for valor in valores:
+        for trozo in re.split(r"[,;]", valor):
+            direccion = trozo.strip()
+            if direccion:
+                vistas.setdefault(direccion, None)
+    return tuple(vistas)
+
+
+def _de_la_tuberia() -> str:
+    """Lo que venga por la entrada estándar, si es que viene algo.
+
+    `isatty()` es lo que distingue ``echo hola | buzon redactar…`` de alguien
+    escribiendo en una terminal. Sin esa comprobación, un `redactar` sin cuerpo
+    se quedaría esperando en silencio a que se escribiera algo — la peor forma
+    de fallar que hay, porque parece que se colgó.
+
+    Una tubería con algo que no es texto se trata como si no hubiera cuerpo: el
+    mensaje de "no hay cuerpo" dice qué hacer, y un `UnicodeDecodeError` no.
+    """
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return ""
+        return sys.stdin.read()
+    except (OSError, ValueError, UnicodeDecodeError):
+        return ""
+
+
+def _cuerpo_pedido(cuerpo: str | None, archivo: Path | None) -> str:
+    """De dónde sale el cuerpo: de --cuerpo, de --archivo o de la tubería.
+
+    Los tres caminos existen porque los tres se usan: una línea corta se escribe
+    a mano, un mensaje largo se prepara en un archivo, y lo que sale de otro
+    programa se encadena. Pedir dos a la vez no se adivina —¿cuál manda?—, así
+    que se rechaza.
+    """
+    if cuerpo is not None and archivo is not None:
+        raise typer.BadParameter(
+            "--cuerpo y --archivo dicen las dos cosas a la vez. Elige uno."
+        )
+    if archivo is not None:
+        try:
+            texto = archivo.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise typer.BadParameter(
+                f"{archivo} no es texto en UTF-8. Guárdalo en UTF-8 y repite."
+            ) from exc
+        except OSError as exc:
+            raise typer.BadParameter(f"No se pudo leer {archivo}: {exc}") from exc
+    else:
+        texto = cuerpo if cuerpo is not None else _de_la_tuberia()
+
+    if not texto.strip():
+        raise typer.BadParameter(
+            "El mensaje no tiene cuerpo. Escríbelo con --cuerpo, sácalo de un "
+            'archivo con --archivo, o pásaselo por una tubería: echo "hola" | ...'
+        )
+    return texto
+
+
+def _mostrar_borrador(borrador: Borrador) -> None:
+    """La confirmación: qué quedó, dónde, y cómo volver a ello.
+
+    Mismo patrón que el listado, que termina en "Para leer uno: buzon ver …".
+    El identificador corto que sale aquí funciona en el comando siguiente
+    porque el servicio lo apunta al crearlo.
+
+    Va como `Text` y no como cadena con marcado porque el asunto lo escribió el
+    usuario y el nombre de la carpeta lo escribió Outlook: un corchete en
+    cualquiera de los dos lo leería `rich` como una orden de estilo.
+    """
+    linea = Text("borrador guardado ", style="green")
+    linea.append(borrador.id_corto, style="bold")
+    linea.append(" en ", style="dim")
+    linea.append(borrador.carpeta or "Borradores")
+    vista.consola.print(linea)
+    if borrador.destinatarios:
+        vista.consola.print(
+            Text("Para: ", style="dim").append("; ".join(borrador.destinatarios))
+        )
+    vista.consola.print(
+        Text("Para verlo: ", style="dim").append(f"buzon ver {borrador.id_corto}")
+    )
+
+
+def _servicio(con_redaccion: bool = False) -> Servicio:
     """Arma el servicio con el adaptador de Outlook.
 
     El import va aquí dentro a propósito: así ``buzon --help`` funciona en una
     máquina sin Outlook, y los tests no arrastran COM.
+
+    El redactor se pide aparte y no siempre: los comandos que solo leen ni
+    siquiera cargan el módulo que sabe llamar a `Save`. No es una precaución
+    simbólica —el módulo no se ejecuta solo— pero sí deja la costura donde debe
+    estar: escribir es una capacidad que se añade, no algo que venga puesto.
     """
     from .adaptadores.outlook_com import OutlookCOM
 
-    return Servicio(OutlookCOM())
+    if not con_redaccion:
+        return Servicio(OutlookCOM())
+
+    from .adaptadores.outlook_borradores import RedactorOutlook
+
+    return Servicio(OutlookCOM(), redactor=RedactorOutlook())
 
 
 @app.callback()
@@ -343,6 +467,113 @@ def cmd_adjuntos(
         vista.consola.print("[dim]Ese correo no tiene adjuntos.[/dim]")
         return
     vista.guardados_en(guardados, destino)
+
+
+@app.command("redactar")
+def cmd_redactar(
+    para: list[str] = typer.Option(
+        [], "--para", "-p", help="A quién va. Repetible o separado por comas."
+    ),
+    copia: list[str] = typer.Option([], "--copia", "--cc", help="Quién va en copia."),
+    cco: list[str] = typer.Option(
+        [], "--cco", "--bcc", help="Copia oculta: no la ven los demás."
+    ),
+    asunto: str = typer.Option("", "--asunto", "-s", help="El asunto."),
+    cuerpo: str | None = OPT_CUERPO,
+    archivo: Path | None = OPT_ARCHIVO,
+    html: bool = OPT_HTML,
+    adjuntar: list[Path] = OPT_ADJUNTAR,
+    cuenta: str | None = OPT_CUENTA,
+    config: Path | None = OPT_CONFIG,
+    json_: bool = OPT_JSON,
+) -> None:
+    """Escribe un correo nuevo y lo deja en Borradores. No lo manda.
+
+        buzon redactar -p ana@contoso.com.pe -s "Pase S.31287" -b "Ya está desplegado."
+        buzon redactar -p ana@contoso.com.pe -p luis@contoso.com.pe -s "Base 102" -F nota.txt
+        buzon redactar -p ana@contoso.com.pe -s "Cierre" -a informe.xlsx -a anexo.pdf
+        git log --oneline -5 | buzon redactar -p ana@contoso.com.pe -s "Lo de hoy"
+
+    El cuerpo sale de --cuerpo, de --archivo o de la tubería. Sin --html se
+    escribe como texto plano, que es lo que se teclea en una terminal.
+
+    El borrador se queda en Outlook: este programa no sabe enviar, y sigue sin
+    saber. Lo abres, lo repasas y lo mandas tú.
+    """
+    ajustes: Config = _ejecutar(cargar, config)
+    redaccion = Redaccion(
+        cuerpo=_cuerpo_pedido(cuerpo, archivo),
+        es_html=html,
+        asunto=asunto,
+        para=_direcciones(para),
+        copia=_direcciones(copia),
+        copia_oculta=_direcciones(cco),
+        adjuntos=tuple(adjuntar),
+    )
+    borrador = _ejecutar(
+        lambda: _servicio(con_redaccion=True).redactar(
+            redaccion, cuenta or ajustes.cuenta
+        )
+    )
+    vista.como_json(borrador) if json_ else _mostrar_borrador(borrador)
+
+
+@app.command("responder")
+def cmd_responder(
+    correo: str = typer.Argument(..., help="Identificador corto o largo."),
+    a_todos: bool = typer.Option(
+        False, "--a-todos", "-t", help="Responde a todo el hilo, copia incluida."
+    ),
+    reenviar: bool = typer.Option(
+        False, "--reenviar", "-r", help="Reenvía en vez de responder. Pide --para."
+    ),
+    para: list[str] = typer.Option(
+        [], "--para", "-p",
+        help="Destinatarios que se añaden a los que ya pone Outlook.",
+    ),
+    cuerpo: str | None = OPT_CUERPO,
+    archivo: Path | None = OPT_ARCHIVO,
+    html: bool = OPT_HTML,
+    adjuntar: list[Path] = OPT_ADJUNTAR,
+    json_: bool = OPT_JSON,
+) -> None:
+    """Responde a un correo y deja la respuesta en Borradores. No la manda.
+
+        buzon responder C70C0000 -b "Conforme, adelante."
+        buzon responder C70C0000 --a-todos -b "Lo revisamos el lunes."
+        buzon responder C70C0000 --reenviar -p ana@contoso.com.pe -b "Te paso esto."
+
+    La cita del mensaje original y los destinatarios los pone Outlook, igual que
+    si dieras a Responder en su ventana: tu texto va encima, no en su lugar. El
+    correo original no se toca — se crea uno nuevo.
+
+    --reenviar se lleva los adjuntos del original y deja el "Para" vacío, así
+    que ahí --para es obligatorio.
+    """
+    if reenviar and a_todos:
+        raise typer.BadParameter(
+            "--reenviar y --a-todos piden cosas distintas: reenviar es a quien "
+            "tú digas, responder a todos es al hilo entero. Elige uno."
+        )
+    destinos = _direcciones(para)
+    if reenviar and not destinos:
+        raise typer.BadParameter(
+            "--reenviar necesita --para: al reenviar, Outlook deja el "
+            "destinatario en blanco y hay que decir a quién va."
+        )
+    modo = (
+        Modo.REENVIAR if reenviar else Modo.A_TODOS if a_todos else Modo.RESPONDER
+    )
+    redaccion = Redaccion(
+        cuerpo=_cuerpo_pedido(cuerpo, archivo),
+        es_html=html,
+        para=destinos,
+        adjuntos=tuple(adjuntar),
+    )
+    borrador = _ejecutar(
+        lambda: _servicio(con_redaccion=True).responder(correo, redaccion, modo)
+    )
+    vista.como_json(borrador) if json_ else _mostrar_borrador(borrador)
 
 
 @app.command("exportar")
