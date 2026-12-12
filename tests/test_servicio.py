@@ -23,7 +23,7 @@ class TestBuscar:
     def test_filtra_por_texto(self, servicio: Servicio) -> None:
         correos = servicio.buscar(Consulta(texto="pase", campo=Campo.ASUNTO))
         assert len(correos) == 1
-        assert "S.31287" in correos[0].asunto
+        assert "T.4521" in correos[0].asunto
 
     def test_filtra_por_no_leidos(self, servicio: Servicio) -> None:
         correos = servicio.buscar(Consulta(solo_no_leidos=True))

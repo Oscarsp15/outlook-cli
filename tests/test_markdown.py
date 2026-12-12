@@ -195,7 +195,7 @@ class TestNombreDeArchivo:
         #
         # El test antes exigía además que no hubiera ".." en el nombre, y esa
         # condición se cayó al dejar de cortar el asunto por las barras — que es
-        # justo lo que hacía perder media frase en un asunto con "tasa/plazo".
+        # justo lo que hacía perder media frase en un asunto con "precio/cantidad".
         nombre = nombre_de_archivo(hacer(asunto=r"..\..\Windows\evil"))
         assert "\\" not in nombre and "/" not in nombre
         assert (tmp_path / nombre).resolve().parent == tmp_path.resolve()
@@ -281,7 +281,7 @@ class TestEnfasis:
     @pytest.mark.parametrize(
         "entrada,esperado",
         [
-            ("**Gustavo Palacios V.  **", "**Gustavo Palacios V.**  "),
+            ("**Lucía Ramos T.  **", "**Lucía Ramos T.**  "),
             ("**  Gustavo**", "  **Gustavo**"),
             ("**  Gustavo  **", "  **Gustavo**  "),
             ("_cursiva _ suelta", "_cursiva_  suelta"),
@@ -297,7 +297,7 @@ class TestEnfasis:
             "**a** y **b**",
             "**uno**, **dos** y **tres**",
             "**_Estimados operadores._**",
-            "**Servidor :** 10.145.15.39",
+            "**Servidor :** 192.0.2.10",
             "sin nada que tocar",
         ],
     )
@@ -392,9 +392,9 @@ class TestImagenesEmbebidas:
 
 class TestCopia:
     def test_la_copia_sale_en_la_cabecera(self) -> None:
-        correo = hacer(copia=("BI Financiera Contoso", "Álvaro Sotelo"))
+        correo = hacer(copia=("Reportes Contoso", "Álvaro Sotelo"))
         datos = cabecera(a_markdown(correo))
-        assert "BI Financiera Contoso" in datos["copia"]
+        assert "Reportes Contoso" in datos["copia"]
         assert "Álvaro Sotelo" in datos["copia"]
 
     def test_sin_copia_no_aparece_el_campo(self) -> None:
@@ -472,7 +472,7 @@ class TestImagenesDecorativas:
 
     def test_el_logo_de_firma_se_quita(self) -> None:
         # Medido en correos de verdad: los logos rondan 245x85.
-        html = '<p>Gustavo Palacios</p><img width="245" height="85" src="cid:logo">'
+        html = '<p>Lucía Ramos</p><img width="245" height="85" src="cid:logo">'
         assert "cid:logo" not in limpiar_html(html)
 
     def test_una_captura_del_cuerpo_se_conserva(self) -> None:
@@ -687,12 +687,12 @@ class TestTablasQueNoCabenEnMarkdown:
     def test_una_lista_dentro_de_una_celda_tambien(self) -> None:
         html = (
             f"<table><tr><td {self.BORDE}>Campos</td>"
-            f"<td {self.BORDE}><ul><li>TIPORECAMBIO</li><li>DEUDAEQUIPO</li></ul></td>"
+            f"<td {self.BORDE}><ul><li>TIPOCAMBIO</li><li>STOCKEQUIPO</li></ul></td>"
             f"</tr><tr><td {self.BORDE}>x</td><td {self.BORDE}>y</td></tr></table>"
         )
         salida = limpiar_html(html)
         assert "<table" not in salida.lower()
-        assert "TIPORECAMBIO" in salida
+        assert "TIPOCAMBIO" in salida
 
     def test_varios_parrafos_en_una_celda_tambien(self) -> None:
         html = (

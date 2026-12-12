@@ -185,12 +185,12 @@ class TestRedactar:
     def test_deja_un_borrador_y_lo_dice(self, redactor) -> None:
         r = runner.invoke(
             cli.app,
-            ["redactar", "-p", "ana@contoso.com.pe", "-s", "Pase S.31287", "-b", "Listo."],
+            ["redactar", "-p", "ana@contoso.com.pe", "-s", "Pase T.4521", "-b", "Listo."],
         )
         assert r.exit_code == 0
         assert "borrador guardado" in r.output
         assert len(redactor.borradores) == 1
-        assert redactor.borradores[0].asunto == "Pase S.31287"
+        assert redactor.borradores[0].asunto == "Pase T.4521"
 
     def test_la_confirmacion_lleva_un_identificador_que_sirve(self, redactor) -> None:
         # El corto que sale tiene que valer en el comando siguiente.

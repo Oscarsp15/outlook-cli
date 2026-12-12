@@ -67,9 +67,9 @@ def texto_a_nombre(texto: str, respaldo: str) -> str:
 
     El fallo que llevó a separarlas: el asunto
 
-        S.31287 - NUEVO ESQUEMA DE RECAMBIO (CA08) — Base 106 Recompra: tasa/plazo vacíos
+        T.4521 - NUEVO ESQUEMA DE FORMATO (R08) — Reporte 106 Ventas: precio/cantidad vacíos
 
-    acabó en un archivo llamado ``plazo vací.md``. La barra de ``tasa/plazo`` se
+    acabó en un archivo llamado ``cantidad vací.md``. La barra de ``precio/cantidad`` se
     leyó como separador de ruta y se tiró todo lo de delante — justo la parte que
     identificaba el correo.
     """

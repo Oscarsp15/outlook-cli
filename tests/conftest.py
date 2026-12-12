@@ -42,12 +42,12 @@ def correo(
 @pytest.fixture
 def correos() -> list[Correo]:
     return [
-        correo("A" * 40 + "0001", "Solicitud de pase a producción S.31287", dia=20),
+        correo("A" * 40 + "0001", "Solicitud de pase a producción T.4521", dia=20),
         correo(
             "B" * 40 + "0002",
             "RE: base 102 sin monto",
             remitente="rolando.zegarra@contoso.com.pe",
-            nombre="Rolando Zegarra",
+            nombre="Martín Salas",
             dia=18,
             leido=False,
             cuerpo="Revisar el umbral de 2800 en la parametría.",

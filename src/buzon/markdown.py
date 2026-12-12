@@ -688,11 +688,11 @@ def arreglar_enfasis(texto: str) -> str:
     """Saca fuera los espacios que quedan dentro de una negrita o cursiva.
 
     Un correo escrito en Word deja a menudo el espacio dentro del `<b>`, y al
-    convertirlo sale ``**Gustavo Palacios V.  **``. Eso **no se ve en negrita**:
+    convertirlo sale ``**Lucía Ramos T.  **``. Eso **no se ve en negrita**:
     el `**` de cierre tiene que ir pegado a un carácter que no sea espacio. Se
     mueve el espacio afuera, que es donde no estorba:
 
-        **Gustavo Palacios V.  **   ->   **Gustavo Palacios V.**
+        **Lucía Ramos T.  **   ->   **Lucía Ramos T.**
 
     Es el mismo tipo de problema que los enlaces con paréntesis: algo que se
     escribió pensando en cómo se ve, no en cómo se interpreta.
@@ -897,7 +897,7 @@ def nombre_de_archivo(correo: Correo) -> str:
     from .nombres import texto_a_nombre
 
     fecha, asunto = _fecha_y_asunto(correo, 80)
-    # `texto_a_nombre` y no `nombre_seguro`: un asunto con "tasa/plazo" no
+    # `texto_a_nombre` y no `nombre_seguro`: un asunto con "precio/cantidad" no
     # lleva una ruta dentro, y cortarlo por la barra se comía media frase.
     return texto_a_nombre(f"{fecha} {asunto}.md", f"{fecha} correo.md")
 

@@ -5,10 +5,10 @@ Lee el correo de Outlook desde la terminal, y deja borradores. **No envía nada.
 ```
 $ buzon listar -n 5
 id         fecha          de                      asunto                                          
-C70C0000   hoy 03:53      Cabify                  Álvaro, tu viaje por S/64,30                 @  
+C70C0000   hoy 03:53      Rappi                   Álvaro, tu pedido llega en 20 min            @  
 C70B0000   hoy 02:56      Diego Herrera           ⏪ Resumen previo de su reunión: Comité de…      
-C70A0000   30 Aug 18:41   Operador Procesos       RE: ASIGNACIÓN DE CARTERAS: AGO '26 | CORT…  @  
-C7090000   30 Aug 03:00   Gustavo Palacios Vega   ASIGNACIÓN DE CARTERAS: AGO '26 | CORTE: A…  @  
+C70A0000   30 Aug 18:41   Equipo Reportes         RE: CIERRE DE INVENTARIO: AGO '26 | CORTE…   @  
+C7090000   30 Aug 03:00   Lucía Ramos Torres      CIERRE DE INVENTARIO: AGO '26 | CORTE: AG…   @  
 C7080000   29 Aug 19:03   Litware Time, Inc.      Resumen semanal de horas                         
 
 5 correo(s). Para leer uno: buzon ver C70C0000
@@ -139,11 +139,11 @@ año se puede volver al original en el buzón.
 
 ```yaml
 ---
-asunto: "RE: ASIGNACIÓN DE CARTERAS: AGO '26 | CORTE: AGO '26"
-de: "Operador Procesos"
-correo_de: "operadorprocesos@contoso.com.pe"
-para: ["Gustavo Palacios Vega", "Rolando Antonio Zegarra Pinto"]
-copia: ["BI Financiera Contoso", "Álvaro Sotelo"]
+asunto: "RE: CIERRE DE INVENTARIO: AGO '26 | CORTE: AGO '26"
+de: "Equipo Reportes"
+correo_de: "equiporeportes@contoso.com.pe"
+para: ["Lucía Ramos Torres", "Martín Andrés Salas Quispe"]
+copia: ["Reportes Contoso", "Álvaro Sotelo"]
 fecha: 2026-08-30T18:41:37
 carpeta: "Bandeja de entrada"
 adjuntos: ["Outlook-4qz1m0vd.png", "image.png"]
@@ -213,8 +213,8 @@ El programa **no envía y no va a enviar**. Lo que hace es dejar el correo escri
 en la carpeta Borradores de Outlook, para que lo abras, lo repases y lo mandes tú.
 
 ```bash
-buzon redactar -p ana@contoso.com.pe -s "Pase S.31287" -b "Ya está desplegado."
-buzon redactar -p ana@contoso.com.pe -p luis@contoso.com.pe -s "Base 102" -F nota.txt
+buzon redactar -p ana@contoso.com.pe -s "Pase T.4521" -b "Ya está desplegado."
+buzon redactar -p ana@contoso.com.pe -p luis@contoso.com.pe -s "Reporte 102" -F nota.txt
 buzon redactar -p ana@contoso.com.pe -s "Cierre" -a informe.xlsx -a anexo.pdf
 git log --oneline -5 | buzon redactar -p ana@contoso.com.pe -s "Lo de hoy"
 ```

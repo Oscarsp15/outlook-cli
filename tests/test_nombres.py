@@ -74,8 +74,8 @@ class TestElCasoQueFallo:
         from buzon.modelos import Correo
 
         asunto = (
-            "RE: ASIGNACIÓN DE CARTERAS: AGO '26 | INTERFACES CONTINGENCIA "
-            "SHAREPOINT (SP) | CORTE:  AGO '26    RCC: JUL '26 | Act. Semanal 30.Ago"
+            "RE: CIERRE DE INVENTARIO: AGO '26 | CARGA SEMANAL "
+            "SHAREPOINT (SP) | CORTE:  AGO '26    REV: JUL '26 | Act. Semanal 30.Ago"
         )
         correo = Correo(
             "A" * 44, asunto, "a@b.pe", "A", (), datetime(2026, 8, 30),
@@ -96,18 +96,18 @@ class TestTextoLibreComoNombre:
 
     Nació de un fallo real: el correo con asunto
 
-        S.31287 - NUEVO ESQUEMA DE RECAMBIO (CA08) — Base 106 Recompra: tasa/plazo vacíos
+        T.4521 - NUEVO ESQUEMA DE FORMATO (R08) — Reporte 106 Ventas: precio/cantidad vacíos
 
-    se exportó a un archivo llamado ``plazo vací.md``. La barra de "tasa/plazo"
+    se exportó a un archivo llamado ``cantidad vací.md``. La barra de "precio/cantidad"
     se leyó como separador de ruta y se tiró todo lo de delante.
     """
 
     def test_la_barra_no_se_come_lo_de_delante(self) -> None:
         from buzon.nombres import texto_a_nombre
 
-        salida = texto_a_nombre("Recompra: tasa/plazo vacíos.md", "respaldo")
-        assert "Recompra" in salida
-        assert "tasa" in salida
+        salida = texto_a_nombre("Ventas: precio/cantidad vacíos.md", "respaldo")
+        assert "Ventas" in salida
+        assert "precio" in salida
         assert "/" not in salida
 
     def test_la_barra_invertida_tampoco(self) -> None:
@@ -136,10 +136,10 @@ class TestTextoLibreComoNombre:
         from buzon.markdown import nombre_de_archivo
         from buzon.modelos import Correo
 
-        asunto = ("S.31287 - NUEVO ESQUEMA DE RECAMBIO (CA08) — "
-                  "Base 106 Recompra: tasa/plazo vacíos")
+        asunto = ("T.4521 - NUEVO ESQUEMA DE FORMATO (R08) — "
+                  "Reporte 106 Ventas: precio/cantidad vacíos")
         correo = Correo("A" * 44, asunto, "a@b.pe", "A", (), datetime(2026, 8, 23),
                         True, "Elementos enviados", False)
         nombre = nombre_de_archivo(correo)
-        assert nombre.startswith("2026-08-23 S.31287")
-        assert "RECAMBIO" in nombre
+        assert nombre.startswith("2026-08-23 T.4521")
+        assert "FORMATO" in nombre

@@ -106,12 +106,12 @@ class TestLoQueSeExigeParaRedactar:
         borrador = servicio.redactar(
             Redaccion(
                 cuerpo="Ya está desplegado.",
-                asunto="Pase S.31287",
+                asunto="Pase T.4521",
                 para=("ana@contoso.com.pe", "luis@contoso.com.pe"),
                 copia=("jefe@contoso.com.pe",),
             )
         )
-        assert borrador.asunto == "Pase S.31287"
+        assert borrador.asunto == "Pase T.4521"
         assert borrador.destinatarios == ("ana@contoso.com.pe", "luis@contoso.com.pe")
         assert borrador.copia == ("jefe@contoso.com.pe",)
         assert borrador.carpeta == "Borradores"
@@ -485,7 +485,7 @@ class TestElAdaptadorResponde:
         return redactor, original
 
     def test_responder_usa_reply_y_conserva_la_cita(self) -> None:
-        redactor, original = self._con_original(asunto="Base 102", cuerpo="¿lo miras?")
+        redactor, original = self._con_original(asunto="Reporte 102", cuerpo="¿lo miras?")
         borrador = redactor.responder("A" * 44, Redaccion(cuerpo="Conforme."))
         assert borrador.asunto.startswith("RE: ")
         assert borrador.responde_a == "A" * 44

@@ -489,8 +489,8 @@ def cmd_redactar(
 ) -> None:
     """Escribe un correo nuevo y lo deja en Borradores. No lo manda.
 
-        buzon redactar -p ana@contoso.com.pe -s "Pase S.31287" -b "Ya está desplegado."
-        buzon redactar -p ana@contoso.com.pe -p luis@contoso.com.pe -s "Base 102" -F nota.txt
+        buzon redactar -p ana@contoso.com.pe -s "Pase T.4521" -b "Ya está desplegado."
+        buzon redactar -p ana@contoso.com.pe -p luis@contoso.com.pe -s "Reporte 102" -F nota.txt
         buzon redactar -p ana@contoso.com.pe -s "Cierre" -a informe.xlsx -a anexo.pdf
         git log --oneline -5 | buzon redactar -p ana@contoso.com.pe -s "Lo de hoy"
 
